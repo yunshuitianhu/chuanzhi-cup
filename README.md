@@ -187,6 +187,8 @@ python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirement
 
 ## 启动 Web 应用
 
+Windows 交付包已附带前端构建。解压后双击 `start_web.cmd`，首次启动会联网安装锁定的 Python 依赖到项目内的 `.venv-web`，安装成功后自动打开网页。后续启动会复用该环境。电脑需要先安装 Python；治理案例检索还需要准备本地模型和索引。
+
 推荐评审与本地使用采用**单服务启动**，网页和API共用一个端口。首次安装依赖后，构建前端：
 
 ```powershell

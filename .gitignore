@@ -69,3 +69,5 @@ data/projects/
 # AGENTS.md 是旧版 Claude 指令副本，已由 CLAUDE.md 取代；仿真数据/ 是原始 Excel 用户资料。
 AGENTS.md
 仿真数据/
+# Isolated environment created by the Windows Web launcher.
+.venv-web/
