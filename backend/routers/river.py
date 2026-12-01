@@ -207,6 +207,30 @@ class PollutionRequest(ModelRequest):
         return value
 
 
+class InverseRequest(ModelRequest):
+    scenario_id: str = Field(min_length=1, max_length=80)
+    downstream_chainages_m: list[FiniteFloat] | None = Field(default=None, min_length=1, max_length=20)
+
+
+@router.get('/inverse/scenarios')
+def inverse_scenarios() -> dict:
+    """固定受控场景列表；不读取当前项目数据，不返回观测或真值。"""
+    from ..river_inverse import catalog
+    return catalog()
+
+
+@router.post('/inverse')
+def inverse(payload: InverseRequest) -> dict:
+    """运行固定受控单源反演；纯 fixture 计算，不占用会话锁、不写项目状态。"""
+    from ..river_inverse import run as run_inverse
+    try:
+        return run_inverse(payload.scenario_id, payload.downstream_chainages_m)
+    except KeyError as exc:
+        raise HTTPException(422, '未知的受控反演场景') from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get("/params")
 def detect_params(session: Session = Depends(get_session)) -> dict:
     """基于当前走航数据生成带来源标识的参数建议，不代表现场率定。"""
