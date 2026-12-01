@@ -1,0 +1,97 @@
+{
+  "version": "ml-surrogate-pilot-v1",
+  "scope": "离线代理试验；目标是模拟器浓度增量，不是现场实测；未接入 Web/反演主流程",
+  "seed": 20261201,
+  "scenario_count": 600,
+  "failed_scenarios": 0,
+  "generation_seconds": 132.4,
+  "physics_seconds_per_call": 0.3069,
+  "target_points": 48,
+  "features": [
+    "length_m",
+    "width_m",
+    "depth_m",
+    "velocity_ms",
+    "source_fraction",
+    "load_kg",
+    "travel_h",
+    "discharge_m3s"
+  ],
+  "splits": {
+    "random": {
+      "train": 480,
+      "test": 120,
+      "models": {
+        "random_forest": {
+          "median_relative_rmse": 0.187089901822023,
+          "p95_relative_rmse": 1.3401395297170275,
+          "r2": 0.5363547509025564,
+          "predict_ms_per_call": 0.254,
+          "physics_s_per_call": 0.3069,
+          "speedup": 1207.46,
+          "train_seconds": 0.16
+        },
+        "gbdt": {
+          "median_relative_rmse": 0.21024914077758083,
+          "p95_relative_rmse": 1.5659984462474035,
+          "r2": 0.4901857038315887,
+          "predict_ms_per_call": 0.74,
+          "physics_s_per_call": 0.3069,
+          "speedup": 414.93,
+          "train_seconds": 3.6
+        },
+        "mlp": {
+          "median_relative_rmse": 0.15638037939182292,
+          "p95_relative_rmse": 1.20587862354206,
+          "r2": 0.8955849685367167,
+          "predict_ms_per_call": 0.003,
+          "physics_s_per_call": 0.3069,
+          "speedup": 107075.35,
+          "train_seconds": 1.27
+        }
+      }
+    },
+    "length_holdout": {
+      "train": 307,
+      "test": 293,
+      "models": {
+        "random_forest": {
+          "median_relative_rmse": 0.42102400427069175,
+          "p95_relative_rmse": 1.9603808619493006,
+          "r2": -2.0229951302068065,
+          "predict_ms_per_call": 0.1,
+          "physics_s_per_call": 0.3069,
+          "speedup": 3079.38,
+          "train_seconds": 0.15
+        },
+        "gbdt": {
+          "median_relative_rmse": 0.42508614430721886,
+          "p95_relative_rmse": 2.272632349477554,
+          "r2": -1.3890727537094694,
+          "predict_ms_per_call": 0.264,
+          "physics_s_per_call": 0.3069,
+          "speedup": 1164.87,
+          "train_seconds": 0.16
+        },
+        "mlp": {
+          "median_relative_rmse": 0.33885070804062506,
+          "p95_relative_rmse": 4.34182685966603,
+          "r2": 0.28891131087968197,
+          "predict_ms_per_call": 0.001,
+          "physics_s_per_call": 0.3069,
+          "speedup": 207944.87,
+          "train_seconds": 0.5
+        }
+      }
+    }
+  },
+  "go_no_go": {
+    "random_median_relative_rmse_max": 0.05,
+    "length_holdout_median_relative_rmse_max": 0.1,
+    "speedup_min": 5.0,
+    "best_random": 0.15638037939182292,
+    "best_length_holdout": 0.33885070804062506,
+    "best_speedup": 107075.35,
+    "pass": false
+  }
+}
