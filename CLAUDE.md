@@ -66,7 +66,7 @@ Vite 开发服务器只监听 IPv6 `[::1]:5173`，用 `http://localhost:5173/`�
 
 ### 测试与门禁
 
-2026-12-01 本机实测：**718 项 Python、415 项前端、22 份真实响应契约、`check_ci` 16 项接口 + 9 项密钥检查通过**。数字会变，以实际输出为准。
+2026-12-01 本机实测：**723 项 Python、420 项前端、22 份真实响应契约、`check_ci` 16 项接口 + 9 项密钥检查通过**。数字会变，以实际输出为准。
 
 ```bash
 # Python 全量（tests 不是 package，不能 python -m unittest tests.xxx）
@@ -75,9 +75,13 @@ python -m unittest discover -s tests -p "test_*.py"
 # 单个 unittest
 python -m unittest discover -s tests -p "test_sample_catalog_regressions.py" -v
 
+# 受控反演接口（约 5 秒，跑真实 50 断面 fixture）
+python -m unittest discover -s tests -p "test_river_inverse_api.py" -v
+
 # 前端
 npm --prefix frontend run check
 cd frontend && node --test tests/keyState.test.mjs
+cd frontend && node --test tests/inverseExperiment.test.mjs
 
 # 跨平台离线门禁
 python scripts/check_ci.py
@@ -125,7 +129,9 @@ frontend/                  Vue 3 + Vite + Pinia + Vue Router + ECharts + Leaflet
 backend/                   FastAPI：会话、项目、数据/示例、Agent、报告、媒体
    │
    ├─→ water_quality_mcp/  水质分析内核：加载、质控、筛查、聚类、RAG、报告、MCP 工具
-   └─→ river_model/        一维水动力-水质模型；含 CLI 单源反演
+   └─→ river_model/        一维水动力-水质模型；含单源反演与受控 fixture
+         ├─ inverse.py     反演核心（CLI + Web 受控实验共用）
+         ├─ fixtures.py    均匀水动力、解析真值、固定 Web 场景
          └─ knowledge_base/ --(build_rag_index)--> .rag_index/  ChromaDB 索引
 ```
 
@@ -157,6 +163,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - `backend/side_chat.py` + `backend/routers/side.py`：侧边解释线程；不执行数据工具，不改主报告/任务。
 - `backend/routers/rag.py`：状态返回 `stage`（依赖/索引读取/构建/模型加载/实际检索），不返回本机路径。
 - `backend/routers/system.py`：`/api/config` 只说明 Key 是否填写，不返回值。
+- `backend/river_inverse.py` + `backend/routers/river.py`：受控单源反演 Web 服务；`GET /api/river/inverse/scenarios`、`POST /api/river/inverse`；只读固定 fixture，不依赖会话锁，不写会话/项目/报告。
 
 ### 前端主干
 
@@ -165,6 +172,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - `frontend/src/types/contracts.ts`：后端真实响应类型；由 `scripts/export_frontend_contracts.py` 生成赋值检查。
 - `frontend/src/views/`：`SimpleView`、`ChatView`、`ChartsView`、`RiverView`、`TechView`；`WorkspaceShell` 根据 route meta 切换简易/专业外壳。
 - `SafeMarkdown.vue`、`EChart.vue`、`TraceMap.vue`、`PollutionPlayback.vue`、`VisualEvidence.vue` 等承载报告、图表、地图、扩散播放和视觉证据。
+- `InverseExperiment.vue`：河道模型页下方的受控反演折叠面板；固定场景、识别/拒绝、下游折线图、JSON 导出。
 - `utils/questionContext.js`、`agentStream.js`、`keyState.js`、`ragStage.js`：上下文、SSE 解码、配置/阶段文案。
 
 ### 数据与模型链路
@@ -173,7 +181,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - 分析 → `find_black_spots`/交叉印证 → `Session.black_spots` → 后端 JSON → 前端 ECharts/Leaflet。
 - Agent → 工具结果 + 证据包 → SSE → `full_messages`/`messages`；报告事实由服务端构造，模型只写解释。
 - 河道模型 → `RiverConfig`/手工参数 → `river_model` 一维恒定流 → 项目 `river_state`/结果；潮汐仍走纯 Python，质量不守恒，不作为正式 Web 结论。
-- 单源反演 → `river_model/inverse.py`：固定排放时段/时长、恒定流、候选源、有界负荷；只有通过拒绝门槛才返回 `estimate`。目前**仅 CLI**，未开放 Web/Agent；不要把它写成已完成现场反演。
+- 单源反演 → `river_model/inverse.py`：固定排放时段/时长、恒定流、候选源、有界负荷；只有通过拒绝门槛才返回 `estimate`。Web 已开放**固定受控场景**（50 断面、保守氨氮、合成真值），见 `backend/river_inverse.py`；真实数据/Agent 反演仍未开放，不要写成已完成现场反演。
 - RAG → 可选依赖 + `text2vec-base-chinese` + `.rag_index` → 片段 + 引用 ID；相似度不是结论概率。
 
 ## 关键领域概念
@@ -233,6 +241,15 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 14. **首次启动 bootstrap 会联网装依赖**  
     `start_web.cmd` 先跑 `bootstrap_web.py`，可能创建 `.venv-web` 并下载数百 MB；不要把它当成“秒开”。只做启动预检时用 `serve_web.py --check`。
 
+15. **受控反演 Web 只能用 50 断面、保守氨氮**  
+    `river_model/fixtures.py` 的 Web 场景固定 50 断面、`k_nitrification=0`、36+12 观测、4× 网格；本机约 2.5 秒。100 断面同样算例约 7.4 秒；`k_nitrification=0.15` 时 50 断面约 10 秒、100 断面会触发 5000 万节点预算。不要为了“更精确”把 Web 场景改成 100 断面或打开反应耦合；那需要后台任务/SSE，另立任务。
+
+16. **反演 Web 路由必须保持无会话副作用**  
+    `/api/river/inverse` 是纯 fixture 计算：不要改成 `get_exclusive_session`（1.5—3 秒会阻塞聊天并返回 409），不要把结果写进 `session.river_ui`（会被 `.wqproj` 序列化），不要调 `remember_prediction`（会让报告失效并推进 `results_revision`）。测试 `tests/test_river_inverse_api.py` 会检查 `results_revision`、`tool_evidence`、`river_ui` 不变。
+
+17. **Web 50 断面和离线 100 断面不是同一口径**  
+    Web 通过案例负荷误差约 3.5%，离线验证约 1.26%；文档、PPT、答辩必须分开说。不要把 Web 的 50 断面结果写成“1.26%”，也不要把离线验证写成“页面实时结果”。
+
 ## 文档入口
 
 - `README.md`：项目介绍、安装、启动、来源声明、团队信息。
@@ -241,6 +258,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - `docs/系统说明文档_20261114.md` / `_精华版.pdf`：对外系统说明。
 - `docs/国赛叙事与演示计划_20261201.md`：国赛故事、PPT、演示、Q&A。
 - `docs/国赛溯源与预测增强计划_20261201.md`：A 物理反演接入 / B ML 代理 / 时间表。
+- `docs/受控单源反演Web接入_20261201.md`：A1 实际接入、固定场景、实测耗时、浏览器验收和边界。
 - `docs/Q16协同研判工作台验收.md`、`docs/Q18视觉证据接入阶段A/B_20261029.md`：真实流程与视觉边界。
 - `docs/RAG固定评测与融合检索验收.md`、`docs/企业候选预测与直接回答_20261029.md`：RAG 与企业候选边界。
 - `docs/代码审计与修改方案.md`、`docs/代码审计-第二轮发现.md`：已确认缺陷与修复进展。

@@ -1,0 +1,42 @@
+{
+  "url": "http://127.0.0.1:5201/river",
+  "checks": {
+    "pass_1280": {
+      "badge": "情景内识别（未现场确认）",
+      "truth": "合成真值：源 150 m / 负荷 0.5 kg\n负荷相对误差 3.21%",
+      "peaks": "300 m：峰值 0.676 mg/L @ 0.22 h\n450 m：峰值 0.540 mg/L @ 0.38 h\n600 m：峰值 0.486 mg/L @ 0.53 h",
+      "estimate": true,
+      "panelOverflow": 0,
+      "pageOverflow": 0,
+      "visible": true,
+      "pass": true
+    },
+    "negative_1280": {
+      "badge": "拒绝：模型失配",
+      "truth": "合成真值：源 150 m / 负荷 0.5 kg",
+      "peaks": "",
+      "estimate": false,
+      "panelOverflow": 0,
+      "pageOverflow": 0,
+      "visible": true,
+      "pass": true
+    },
+    "pass_390": {
+      "badge": "情景内识别（未现场确认）",
+      "truth": "合成真值：源 150 m / 负荷 0.5 kg\n负荷相对误差 3.21%",
+      "peaks": "300 m：峰值 0.676 mg/L @ 0.22 h\n450 m：峰值 0.540 mg/L @ 0.38 h\n600 m：峰值 0.486 mg/L @ 0.53 h",
+      "estimate": true,
+      "panelOverflow": 0,
+      "pageOverflow": 0,
+      "visible": true,
+      "pass": true
+    }
+  },
+  "screenshots": [
+    "docs\\validation\\inverse_web_20261201\\inverse_pass_1280x800.png",
+    "docs\\validation\\inverse_web_20261201\\inverse_negative_1280x800.png",
+    "docs\\validation\\inverse_web_20261201\\inverse_pass_390x844.png"
+  ],
+  "default_scenario": "controlled_uniform_600m_pass",
+  "passed": true
+}
