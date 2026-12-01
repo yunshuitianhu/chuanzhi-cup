@@ -8,59 +8,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import numpy as np
-from river_model.config import RiverConfig
-from river_model.state import HydroResult
+from river_model.fixtures import analytic_observations, reference_fixture, uniform_hydro
 from river_model.inverse import fit_single_source
 from river_model.wq_engine import solve_water_quality
 from river_model.observations import sample_water_quality
-
-
-def uniform_hydro(length, width, depth, speed, nodes):
-    x = np.linspace(0, length, nodes)
-    area = np.full((1, nodes), width*depth)
-    return HydroResult(t=np.array([0.]), chainage=x, water_level=np.full_like(area, depth),
-        discharge=area*speed, velocity=np.full_like(area, speed), area=area,
-        params={'engine': 'analytic_uniform_steady_fixture', 'tidal_amplitude_m': 0.})
-
-
-def analytic_observations(t, x, *, width, depth, speed, source, mass, start, duration, order=64):
-    """常系数无限域点浓度Green函数的排放时间积分，单位mg/L。
-
-    与被测输移器/源项/采样器独立实现；本参照仅适用于关闭氨氮反应的受控算例。
-    """
-    shear = (9.81*depth*(.028*speed/depth**(2/3))**2)**.5
-    diffusion = float(np.clip(.011*speed**2*width**2/(depth*shear), .5, 5000.))
-    nodes, weights = np.polynomial.legendre.leggauss(order)
-    answer = np.zeros(len(t))
-    for i, (time, position) in enumerate(zip(t, x)):
-        stop = min(start*3600+duration*60, time*3600)
-        interval = stop-start*3600
-        if interval <= 0:
-            continue
-        release = start*3600 + interval*(nodes+1)/2
-        age = time*3600-release
-        kernel = np.exp(-(position-source-speed*age)**2/(4*diffusion*age))/np.sqrt(4*np.pi*diffusion*age)
-        answer[i] = mass*1000/(width*depth*duration*60)*interval/2 * (kernel @ weights)
-    return .2+answer
-
-
-def fixture(length=600., width=8., depth=1., speed=.25, load=.5):
-    cfg = RiverConfig(length_m=length, width_avg_m=width, depth_avg_m=depth,
-        depth_range_m=(depth, depth), ammonia_nh3_mgL=.2, bod_cbod_mgL=0.,
-        k_nitrification=0., k_sediment_oxygen_demand=0., k_reaeration_base=0.,
-        dissolved_oxygen_mgL=8., water_temp_C=20.)
-    start, duration = .03, 3.
-    t = np.repeat(start + length/speed/3600*np.linspace(.12, .45, 12), 4)
-    x = np.tile(length*np.array([.40, .48, .56, .64]), 12)
-    args = dict(width=width, depth=depth, speed=speed, source=length*.25, mass=load,
-                start=start, duration=duration)
-    exact = analytic_observations(t, x, **args)
-    independent = analytic_observations(t, x, order=128, **args)
-    peak = float(max(exact-.2))
-    quadrature_error = float(max(abs(exact-independent))/peak)
-    if quadrature_error > 1e-6:
-        raise AssertionError('独立解析积分未收敛')
-    return cfg, uniform_hydro(length, width, depth, speed, 100), t, x, exact, peak, quadrature_error
 
 
 def experiment(name, physical, *, noise=.025, seed=20261020, gain=1., known_gain=True,
@@ -68,7 +19,7 @@ def experiment(name, physical, *, noise=.025, seed=20261020, gain=1., known_gain
                candidates=None, upper=None, early=False, holdout_bias=0., refinement=4,
                expectation='recover'):
     length, width, depth, speed, mass = physical
-    cfg, hydro, t, x, exact, peak, qerror = fixture(*physical)
+    cfg, hydro, t, x, exact, peak, qerror = reference_fixture(*physical)
     sigma = peak*max(noise, .025)
     observed = np.maximum(0., .2+gain*(exact-.2) + np.random.default_rng(seed).normal(0., peak*noise, len(t)))
     if early:
@@ -116,7 +67,7 @@ def experiment(name, physical, *, noise=.025, seed=20261020, gain=1., known_gain
 
 def coupled_solver_check():
     """辅助原生耦合路径检查；同内核加密真值，不冒充独立解析验证。"""
-    cfg, _, t, x, _, _, _ = fixture()
+    cfg, _, t, x, _, _, _ = reference_fixture()
     cfg = replace(cfg, k_nitrification=.15, bod_cbod_mgL=2.)
     hydro = uniform_hydro(600., 8., 1., .25, 25)
     def prediction(load):
