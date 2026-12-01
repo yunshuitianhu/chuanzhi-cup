@@ -7,7 +7,7 @@ const percent = value => `${(value * 100).toFixed(2)}%`
   <div class="inverse-tech">
     <p>在给定排放时段、流量、边界和反应参数的前提下，搜索候选源位置与负荷。
       拟合使用细分水质网格，再用加倍网格复核；最下游测站的观测留出，不参加拟合。</p>
-    <p class="scope"><b>离线受控验证 · {{ report.date }}</b> · 与当前上传数据无关 · 真实数据反演尚未开放</p>
+    <p class="scope"><b>离线受控验证 · {{ report.date }}</b> · 与当前上传数据无关 · 交互式受控反演已在河道模型页开放；真实数据反演尚未开放</p>
     <div class="table-scroll" role="region" tabindex="0" aria-label="受控单源反演跨河段验证结果">
       <table>
         <caption>独立解析参照 · 100 个水动力断面 → 397 节点拟合 → 793 节点复核</caption>

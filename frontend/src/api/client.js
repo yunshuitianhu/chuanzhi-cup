@@ -291,6 +291,10 @@ export const api = {
   riverHydro: (payload) => request('/river/hydro', { method: 'POST', body: payload || {} }),
   /** @param {import('../types/contracts').PollutionRequest} [payload] */
   riverPollution: (payload) => request('/river/pollution', { method: 'POST', body: payload || {} }),
+  /** @param {AbortSignal} [signal] */
+  riverInverseScenarios: (signal) => request('/river/inverse/scenarios', { signal }),
+  /** @param {{scenario_id:string, downstream_chainages_m?:number[]}} body @param {AbortSignal} [signal] */
+  riverInverse: (body, signal) => request('/river/inverse', { method: 'POST', body, signal }),
   /** @param {number} timeH @param {'ammonia'|'cbod'|'do'} constituent */
   riverProfile: (timeH, constituent) => request(`/river/profile?time_h=${timeH}&constituent=${constituent}`),
   /** @param {'ammonia'|'cbod'|'do'} [constituent] @param {AbortSignal} [signal] */

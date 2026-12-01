@@ -18,6 +18,7 @@ import EChart from '../components/EChart.vue'
 import PollutionPlayback from '../components/PollutionPlayback.vue'
 import NumericalResolution from '../components/NumericalResolution.vue'
 import CruiseAlignment from '../components/CruiseAlignment.vue'
+import InverseExperiment from '../components/InverseExperiment.vue'
 import { GEOMETRY_KEYS, POLLUTION_KEYS, restoreRiverWorkspace } from '../utils/projectRestore'
 
 const store = useSessionStore()
@@ -554,6 +555,7 @@ const pollutionCompare = computed(() => {
         <CruiseAlignment :revision="pollutionResult" :model-busy="!!busy" @updated="alignmentRevision++" />
       </section>
     </div>
+    <InverseExperiment />
   </Panel>
 </template>
 
