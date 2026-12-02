@@ -66,7 +66,7 @@ Vite 开发服务器只监听 IPv6 `[::1]:5173`，用 `http://localhost:5173/`�
 
 ### 测试与门禁
 
-2026-12-01 本机实测：**723 项 Python、420 项前端、22 份真实响应契约、`check_ci` 16 项接口 + 9 项密钥检查通过**。数字会变，以实际输出为准。
+2026-12-02 本机实测：**729 项 Python、421 项前端、22 份真实响应契约、`check_ci` 16 项接口 + 9 项密钥检查通过**。数字会变，以实际输出为准。
 
 ```bash
 # Python 全量（tests 不是 package，不能 python -m unittest tests.xxx）
@@ -77,6 +77,9 @@ python -m unittest discover -s tests -p "test_sample_catalog_regressions.py" -v
 
 # 受控反演接口（约 5 秒，跑真实 50 断面 fixture）
 python -m unittest discover -s tests -p "test_river_inverse_api.py" -v
+
+# 许可/排口候选 CSV 导入与排序
+python -m unittest discover -s tests -p "test_trace_candidates_regressions.py" -v
 
 # 前端
 npm --prefix frontend run check
@@ -157,7 +160,8 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - `backend/routers/data.py`：上传/视频/状态 + 示例列表/载入；载入先保存当前项目，再以候选方式创建演示项目；`detect=true` 筛查失败不回滚数据；`sample_meta` 随项目保存。
 - `backend/projects.py` + `backend/project_codec.py`：SQLite 项目索引 + 版本化 `.wqproj`；当前 `schema_version=4`，含 `media_assets`；新项目发布走 `write(bind_session=False) → activate_new → prepare_snapshot/bind/publish_snapshot`，失败恢复旧绑定，`discard_candidate` 只删本次未绑定候选。
 - `backend/media_assets.py`、`backend/vision.py`、`backend/vision_evidence.py`：图片解码/规范化/哈希/会话隔离；Q18 单图、单帧、2—8 帧短序列严格 JSON 观察；版本/哈希绑定；不写报告/排查板，不凭图推算浓度或责任。
-- `backend/source_prediction.py` + 内核 `source_prediction.py`：企业候选排序与直接来源问答；`65×距离 + 25×污染物匹配 + 10×多来源同名支持`；排序分不是概率，预测不等于确认排污/责任；仿真不关联真实企业。
+- `backend/source_prediction.py` + 内核 `source_prediction.py`：企业/排口候选排序与直接来源问答；`65×距离 + 25×污染物匹配 + 10×多来源同名支持`；排序分不是概率，预测不等于确认排污/责任；仿真不关联真实企业。
+- `backend/candidate_import.py` + `backend/routers/trace.py`：多源查询可选 `candidates_csv`（许可/排口记录）；校验、去重、合并后走原 `predict_sources`；`类型=排口` 才绕过“排口”名称过滤；不抓取外部平台，不确认排放。
 - `backend/agent/loop.py`：DeepSeek Function Calling + SSE；每轮工具结果全部返回后才追加图片；报告前补齐前置步骤，失败标 `partial`；`error_text.py`/`response_style.py` 统一错误与表达。
 - `backend/agent/tools.py`：工具定义与执行分发；与 `app.py` 同名清单是两份，改工具时两处都要改。
 - `backend/side_chat.py` + `backend/routers/side.py`：侧边解释线程；不执行数据工具，不改主报告/任务。
@@ -173,6 +177,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - `frontend/src/views/`：`SimpleView`、`ChatView`、`ChartsView`、`RiverView`、`TechView`；`WorkspaceShell` 根据 route meta 切换简易/专业外壳。
 - `SafeMarkdown.vue`、`EChart.vue`、`TraceMap.vue`、`PollutionPlayback.vue`、`VisualEvidence.vue` 等承载报告、图表、地图、扩散播放和视觉证据。
 - `InverseExperiment.vue`：河道模型页下方的受控反演折叠面板；固定场景、识别/拒绝、下游折线图、JSON 导出。
+- `MultiSourceTrace.vue`：多源溯源排查；可粘贴/选择补充许可/排口 CSV，结果显示“候选”和“类型”，不显示为责任认定。
 - `utils/questionContext.js`、`agentStream.js`、`keyState.js`、`ragStage.js`：上下文、SSE 解码、配置/阶段文案。
 
 ### 数据与模型链路
@@ -253,6 +258,9 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 18. **ML 代理预试验是不通过的**  
     `scripts/explore_ml_surrogate.py` 的 600 场景预试验：随机划分最好 15.64%，按河长留出最好 33.89%，按计划门槛不接入。不要把“速度提升几百倍”写成“预测准确率”，也不要绕过 Go/No-Go 把代理接进 `fit_single_source` 或 Web。
 
+19. **补充许可/排口 CSV 只是候选筛查层**  
+    `backend/candidate_import.py` 解析用户手工提供的记录，最多 200 条；`类型=排口` 才允许“排口/排污口”名称进入排序，未标类型仍按旧过滤。CSV 是用户输入，不核实许可真伪、入河连接或当期排放；不要写成普查全量数据或责任认定。仓库测试只用虚构名称，不提交真实许可/企业数据。
+
 ## 文档入口
 
 - `README.md`：项目介绍、安装、启动、来源声明、团队信息。
@@ -263,6 +271,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
 - `docs/国赛溯源与预测增强计划_20261201.md`：A 物理反演接入 / B ML 代理 / 时间表。
 - `docs/受控单源反演Web接入_20261201.md`：A1 实际接入、固定场景、实测耗时、浏览器验收和边界。
 - `docs/ML代理可行性_20261201.md`：B 600 场景预试验、Go/No-Go 不通过、不接入。
+- `docs/A2许可排口候选导入_20261202.md`：许可/排口 CSV 字段、接口、排序边界和测试记录。
 - `docs/Q16协同研判工作台验收.md`、`docs/Q18视觉证据接入阶段A/B_20261029.md`：真实流程与视觉边界。
 - `docs/RAG固定评测与融合检索验收.md`、`docs/企业候选预测与直接回答_20261029.md`：RAG 与企业候选边界。
 - `docs/代码审计与修改方案.md`、`docs/代码审计-第二轮发现.md`：已确认缺陷与修复进展。
