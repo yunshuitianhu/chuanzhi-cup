@@ -68,6 +68,7 @@ class TraceRequest(BaseModel):
     lat: FiniteFloat | None = Field(None, ge=-90, le=90)
     lon: FiniteFloat | None = Field(None, ge=-180, le=180)
     radius_m: int = Field(500, ge=50, le=50000)
+    candidates_csv: str | None = Field(None, max_length=30000)
 
     @model_validator(mode='after')
     def coordinates_are_paired(self):
@@ -101,6 +102,14 @@ def multi_source(payload: TraceRequest | None = None,
 
     raw = multi_source_trace(lat, lon, resolve_api_key("AMAP_KEY"), cfg)
     data = json.loads(raw) if isinstance(raw, str) else raw
+    if payload.candidates_csv and payload.candidates_csv.strip():
+        from ..candidate_import import merge_candidates, parse_candidates_csv
+        try:
+            candidates = parse_candidates_csv(payload.candidates_csv)
+        except ValueError as exc:
+            raise HTTPException(422, f'补充候选CSV无效：{exc}') from exc
+        data = merge_candidates(data, candidates)
+    data.setdefault('补充候选数', 0)
     from ..source_prediction import remember_prediction
     data = remember_prediction(session, data, [lat, lon])
     # 与 Agent 的同名工具共享当前查询证据，供报告和侧边问答取用。

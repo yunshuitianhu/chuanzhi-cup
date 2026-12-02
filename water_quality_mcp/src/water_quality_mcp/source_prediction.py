@@ -4,6 +4,9 @@ from __future__ import annotations
 import math
 import re
 
+OUTFALL_TYPES = {'排口', '入河排口', '入河排污口', 'outfall', 'outlet', 'dischargeoutlet'}
+ENTERPRISE_TYPES = {'企业', '公司', '工厂', 'enterprise', 'factory', 'industry', 'industrialpark', '工业园'}
+
 PREDICTION_RULES = (
     '用户问哪家企业、哪里排放或要求预测时，应主动查询当前项目候选并先给预测结果。'
     '有企业候选就直接说“预测首选/建议优先排查：企业名称”，随后列备选及支持依据；'
@@ -59,7 +62,7 @@ def _distance(row, center):
 
 
 def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutants=()):
-    """仅对范围内可定位企业排序；全国无坐标许可证不进入首选。"""
+    """仅对范围内可定位企业/排口候选排序；全国无坐标许可证不进入首选。"""
     radius = _number(radius_m) or 500
     result = {'版本': 'enterprise-prediction-v1', '状态': 'no_candidates', '首选企业': None,
               '候选企业': [], '同分候选': [], '预测方向': '优先排查搜索范围内的入河排口及其连接企业。',
@@ -78,7 +81,10 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
         name = str(row.get('名称') or row.get('name') or row.get('企业名称') or '').strip()
         if not name or source == '国控站点' or row.get('站点名称') or row.get('站名'):
             continue
-        if any(word in name for word in ('排污口', '排口', '采样点', '监测站', '工业园区')) and '公司' not in name:
+        outfall = str(row.get('类型') or row.get('type') or '').strip() in OUTFALL_TYPES
+        if (not outfall and any(word in name for word in
+                                ('排污口', '排口', '采样点', '监测站', '工业园区'))
+                and '公司' not in name):
             continue
         if any(word in name for word in ('宿舍', '公交站', '停车场')):
             continue
@@ -88,7 +94,10 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
             continue
         existing = groups.get(name)
         if existing is None:
-            existing = groups[name] = {'名称': name, '距离_m': distance, '数据来源': set(), '匹配指标': set()}
+            existing = groups[name] = {'名称': name, '类型': '排口' if outfall else '企业',
+                                       '距离_m': distance, '数据来源': set(), '匹配指标': set()}
+        elif outfall:
+            existing['类型'] = '排口'
         existing['距离_m'] = min(distance, existing['距离_m'])
         sources = row.get('来源列表')
         existing['数据来源'].update([v for v in sources if isinstance(v, str) and v]
@@ -109,9 +118,13 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
             entry['支持依据'].append('资料披露污染物包含本次监测指标：' + '、'.join(entry['匹配指标']))
         if len(entry['数据来源']) > 1:
             entry['支持依据'].append('多个实际返回来源提供同名企业资料')
+        if entry['类型'] == '排口':
+            entry['支持依据'].append('用户补充的入河排口记录；连接关系待核实')
         entry['缺口'] = ['排口入河连接、同期排放和水流输移尚未核实']
         if len(entry['数据来源']) > 1:
             entry['缺口'].append('多来源同名资料仍需核对是否为同一经营主体')
+        if entry['类型'] == '排口':
+            entry['缺口'].append('排口与企业的隶属关系、排放时段尚未核实')
         if not entry['匹配指标']:
             entry['缺口'].append('未取得与监测指标匹配的排放资料；当前主要依据距离排序')
         ranked.append(entry)
@@ -119,7 +132,7 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
     if ranked:
         result.update(状态='predicted', 首选企业=ranked[0], 候选企业=ranked[:5],
                       同分候选=[row['名称'] for row in ranked if row['排序分'] == ranked[0]['排序分']],
-                      预测方向='优先核查首选企业与当前河段的排口连接和同期排放。')
+                      预测方向='优先核查首选候选与当前河段的排口连接和同期排放。')
     if result['未纳入企业数']:
         result['限制'].append('缺少可定位信息或超出半径的企业未参与预测。')
     return result
@@ -128,8 +141,9 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
 def prediction_text(prediction):
     top = prediction.get('首选企业')
     if not top:
-        return '预测方向：' + prediction['预测方向'] + ' 当前没有可定位企业候选，请在多源查询页补充坐标或扩大半径。'
-    text = f"预测首选企业：{top['名称']}（初步预测，建议优先排查）。依据：" + '；'.join(top['支持依据']) + '。'
+        return '预测方向：' + prediction['预测方向'] + ' 当前没有可定位候选，请在多源查询页补充坐标或扩大半径。'
+    label = '预测首选候选' if top.get('类型') == '排口' else '预测首选企业'
+    text = f"{label}：{top['名称']}（初步预测，建议优先排查）。依据：" + '；'.join(top['支持依据']) + '。'
     others = [row['名称'] for row in prediction['候选企业'][1:3]]
     if others:
         text += '备选：' + '、'.join(others) + '。'
