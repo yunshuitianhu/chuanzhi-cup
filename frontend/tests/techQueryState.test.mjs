@@ -66,6 +66,18 @@ test(`${name} 查询已成功但状态刷新失败时保留查询结果并显示
   }finally{v.app.unmount()}
 })
 }
+test('MultiSourceTrace 把补充许可/排口 CSV 随查询提交',async()=>{
+  const v=await mount('MultiSourceTrace')
+  try{
+    let payload
+    v.api.multiSource=async p=>{payload=p;return result()}
+    v.state.candidatesText='名称,类型,纬度,经度,主要污染物,数据来源\n受控排口A,排口,30,120,氨氮,排污许可证'
+    await v.state.run()
+    assert.match(payload.candidates_csv,/受控排口A/)
+    assert.equal(v.state.data.marker,'first')
+  }finally{v.app.unmount()}
+})
+
 test('统计卡片在记录数和版本相同的项目之间重新加载',async()=>{
   const v=await mount('SummaryCards');try{v.api.summary=async()=>({marker:'new-project'});v.store.projectState.current.id='b';await settle();assert.equal(v.state.data.marker,'new-project')
   }finally{v.app.unmount()}

@@ -15,6 +15,8 @@ const store = useSessionStore()
 const lat = ref(null)
 const lon = ref(null)
 const radius = ref(500)
+const candidatesText = ref('')
+const candidateError = ref('')
 const loading = ref(false)
 const data = ref(null)
 const requestState = computed(() => traceRequest(lat.value,lon.value,radius.value))
@@ -24,12 +26,35 @@ const busy = computed(() => loading.value || store.loading || store.chatRunning 
 let requestVersion = 0, disposed = false
 // 状态对象会在查询后刷新；只在实际项目、监测版本或条件变化时撤销响应。
 watch([() => store.projectState.current?.id, () => store.workspaceRevision, () => store.status.analysis_revision,
-  () => store.switchingProject, lat, lon, radius], () => {
+  () => store.switchingProject, lat, lon, radius, candidatesText], () => {
   requestVersion++
   data.value = null
   error.value = ''
 }, {flush:'sync'})
 onBeforeUnmount(() => { disposed = true; requestVersion++ })
+
+function loadCandidateFile(event) {
+  const file = event.target?.files?.[0]
+  event.target.value = ''
+  candidateError.value = ''
+  if (!file) return
+  if (file.size > 30000) {
+    candidateError.value = 'CSV 文件超过 30000 字节，请只保留少量记录。'
+    return
+  }
+  file.text().then(text => { candidatesText.value = text }).catch(() => {
+    candidateError.value = 'CSV 文件读取失败，请检查文件编码。'
+  })
+}
+
+function fillCandidateTemplate() {
+  candidatesText.value = '名称,类型,纬度,经度,主要污染物,数据来源,数据日期,来源链接\n'
+  candidateError.value = ''
+}
+
+function clearCandidateError() {
+  candidateError.value = ''
+}
 
 async function run() {
   if (disposed || busy.value) return
@@ -40,9 +65,11 @@ async function run() {
   loading.value = true
   data.value = null
   error.value = ''
+  const payload = {...request.payload}
+  if (candidatesText.value.trim()) payload.candidates_csv = candidatesText.value.trim()
   try {
     const {result, warning} = await store._run(async () => {
-      const result = await api.multiSource(request.payload)
+      const result = await api.multiSource(payload)
       let warning = ''
       // 后端保存了新的溯源依据，下一次引用需要使用更新后的结果版本。
       try { await store.refreshStatus() }
@@ -90,7 +117,7 @@ const centerText = computed(() => {
       <label>经度<input v-model.number="lon" type="number" :disabled="busy" step="0.000001" placeholder="留空自动" /></label>
       <label>半径 m<input v-model.number="radius" type="number" :disabled="busy" min="50" max="50000" step="50" /></label>
       <button :disabled="!canRun || busy" @click="run">
-        {{ loading ? '正在预测…' : '预测首选企业' }}
+        {{ loading ? '正在查询…' : '查询周边候选' }}
       </button>
     </div>
     <p v-if="error" class="note warn" role="alert">{{ error }}</p>
@@ -102,14 +129,36 @@ const centerText = computed(() => {
       <template v-else>坐标留空时自动使用黑点最密集的聚类中心。</template>
     </p>
 
+    <details class="extra">
+      <summary>补充许可/排口记录（可选，最多 200 条）</summary>
+      <p class="tip">
+        只用于本次候选排序，不核实排放、入河连接或责任。字段：名称、类型（企业/排口）、纬度、经度、主要污染物、数据来源。
+      </p>
+      <div class="extra-actions">
+        <label class="file-label">选择 CSV<input type="file" accept=".csv,text/csv" :disabled="busy" @change="loadCandidateFile" /></label>
+        <button type="button" class="mini" :disabled="busy" @click="fillCandidateTemplate">填入表头</button>
+      </div>
+      <textarea
+        v-model="candidatesText"
+        rows="5"
+        :disabled="busy"
+        placeholder="名称,类型,纬度,经度,主要污染物,数据来源&#10;受控企业A,企业,23.1660,113.1210,氨氮,排污许可证"
+        @input="clearCandidateError"
+      ></textarea>
+      <p v-if="candidateError" class="note warn" role="alert">{{ candidateError }}</p>
+      <p v-else-if="candidatesText.trim()" class="tip">将随本次查询提交；同名同坐标记录会去重。</p>
+    </details>
+
     <template v-if="data">
-      <section v-if="data['污染源预测']" class="prediction" aria-label="污染源预测结果">
-        <h3>{{ data['污染源预测']['首选企业'] ? '预测首选企业' : '预测方向' }}</h3>
+      <section v-if="data['污染源预测']" class="prediction" aria-label="候选排查结果">
+        <h3>{{ data['污染源预测']['首选企业'] ? '首选候选' : '预测方向' }}</h3>
         <p class="prediction-answer">{{ data['污染源预测']['直接回答'] }}</p>
         <p class="note">{{ data['污染源预测']['排序说明'] }}</p>
         <ol v-if="data['污染源预测']['候选企业']?.length">
           <li v-for="candidate in data['污染源预测']['候选企业']" :key="candidate['名称']">
-            <b>{{ candidate['名称'] }}</b> · 排序分 {{ candidate['排序分'] }} · 距搜索中心 {{ candidate['距离_m'] }} 米
+            <b>{{ candidate['名称'] }}</b>
+            <span v-if="candidate['类型']">（{{ candidate['类型'] }}）</span>
+            · 排序分 {{ candidate['排序分'] }} · 距搜索中心 {{ candidate['距离_m'] }} 米
             <p>{{ candidate['支持依据'].join('；') }}</p>
             <p class="note">待核对：{{ candidate['缺口'].join('；') }}</p>
           </li>
@@ -118,6 +167,7 @@ const centerText = computed(() => {
       <div class="meta">
         <span class="chip">搜索中心 {{ centerText }}</span>
         <span class="chip">半径 {{ data['搜索半径_m'] }} m</span>
+        <span v-if="data['补充候选数'] != null" class="chip">补充候选 {{ data['补充候选数'] }} 条</span>
         <span v-for="(n, src) in data['各数据源贡献']" :key="src" class="chip">
           <i :style="{ background: SRC_COLOR[src] || '#56687a' }"></i>{{ src }} {{ n }}
         </span>
@@ -179,6 +229,18 @@ button {
 button:disabled { opacity: .45; cursor: not-allowed; }
 
 .tip { margin: 0 0 12px; font-size: var(--font-label); color: var(--c-sub); }
+.extra { margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--c-border); border-radius: 8px; font-size: var(--font-label); color: var(--c-sub); }
+.extra summary { cursor: pointer; color: var(--c-ink); }
+.extra-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 8px 0; }
+.file-label { width: auto; }
+.file-label input[type="file"] { width: auto; padding: 4px; }
+.extra textarea {
+  width: 100%; box-sizing: border-box; min-height: 96px; resize: vertical;
+  background: var(--c-surface-2); border: 1px solid var(--c-border); color: var(--c-ink);
+  border-radius: 7px; padding: 8px 10px; font-family: ui-monospace, Consolas, monospace;
+  font-size: var(--font-label); line-height: 1.5;
+}
+.extra button.mini { width: auto; }
 .meta { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px;
