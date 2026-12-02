@@ -167,7 +167,7 @@ const centerText = computed(() => {
       <div class="meta">
         <span class="chip">搜索中心 {{ centerText }}</span>
         <span class="chip">半径 {{ data['搜索半径_m'] }} m</span>
-        <span v-if="data['补充候选数'] != null" class="chip">补充候选 {{ data['补充候选数'] }} 条</span>
+        <span v-if="Number(data['补充候选数']) > 0" class="chip">补充候选 {{ data['补充候选数'] }} 条</span>
         <span v-for="(n, src) in data['各数据源贡献']" :key="src" class="chip">
           <i :style="{ background: SRC_COLOR[src] || '#56687a' }"></i>{{ src }} {{ n }}
         </span>
