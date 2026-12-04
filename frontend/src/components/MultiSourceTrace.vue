@@ -15,6 +15,7 @@ const store = useSessionStore()
 const lat = ref(null)
 const lon = ref(null)
 const radius = ref(500)
+const CANDIDATE_HEADER = '名称,类型,纬度,经度,主要污染物,数据来源,数据日期,来源链接\n'
 const candidatesText = ref('')
 const candidateError = ref('')
 const loading = ref(false)
@@ -48,7 +49,16 @@ function loadCandidateFile(event) {
 }
 
 function fillCandidateTemplate() {
-  candidatesText.value = '名称,类型,纬度,经度,主要污染物,数据来源,数据日期,来源链接\n'
+  candidateError.value = ''
+  if (candidatesText.value.trim()) {
+    candidateError.value = '已有内容，未覆盖；如需表头请先点“清空”。'
+    return
+  }
+  candidatesText.value = CANDIDATE_HEADER
+}
+
+function clearCandidateText() {
+  candidatesText.value = ''
   candidateError.value = ''
 }
 
@@ -134,9 +144,11 @@ const centerText = computed(() => {
       <p class="tip">
         只用于本次候选排序，不核实排放、入河连接或责任。字段：名称、类型（企业/排口）、纬度、经度、主要污染物、数据来源。
       </p>
+      <p class="tip">填好后点上方“查询周边候选”；“填入表头”只往空框放表头，不会提交，也不会覆盖已有内容。</p>
       <div class="extra-actions">
         <label class="file-label">选择 CSV<input type="file" accept=".csv,text/csv" :disabled="busy" @change="loadCandidateFile" /></label>
-        <button type="button" class="mini" :disabled="busy" @click="fillCandidateTemplate">填入表头</button>
+        <button type="button" class="mini" @click="fillCandidateTemplate">填入表头</button>
+        <button v-if="candidatesText.trim()" type="button" class="mini" @click="clearCandidateText">清空</button>
       </div>
       <textarea
         v-model="candidatesText"
