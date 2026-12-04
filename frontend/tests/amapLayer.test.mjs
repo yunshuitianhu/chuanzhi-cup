@@ -181,7 +181,7 @@ test('工具入口默认隐藏详情，打开筛查后显示恢复的零预警�
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/tech',name:'tech',component:{render:()=>null}}]})
   await router.push('/tech');app.use(router)
   const list=await renderToString(app)
-  assert.equal((list.match(/href="\/tech#/g)||[]).length,7)
+  assert.equal((list.match(/href="\/tech#/g)||[]).length,8)
   assert.doesNotMatch(list,/恢复的零预警结果|国控水质站点实时查询/)
   await router.push('/tech#black-spot-detect')
   const html=await renderToString(app)

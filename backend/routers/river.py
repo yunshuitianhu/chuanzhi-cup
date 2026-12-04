@@ -14,9 +14,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator
 from typing import Literal
 
@@ -28,6 +31,7 @@ from ..cruise_alignment import AlignmentRequest
 from .. import model_state
 
 router = APIRouter(prefix="/river", tags=["river"])
+logger = logging.getLogger(__name__)
 
 
 class PlaybackReferenceRequest(BaseModel):
@@ -360,3 +364,90 @@ def profile(time_h: float = 6.0, constituent: str = "ammonia",
     if not getattr(st, "has_wq", lambda: False)():
         raise HTTPException(400, "请先模拟污染事件")
     return _json(tool_river_concentration_profile(st, time_h, constituent, session.target_water_class))
+
+
+def _project_name(project_id: str) -> str:
+    if not project_id:
+        return ""
+    try:
+        from ..projects import repository
+        return str(repository().info(project_id).get("name") or "")
+    except Exception:
+        logger.debug("无法读取项目名称，报告使用临时会话标签", exc_info=True)
+        return ""
+
+
+@router.get("/export/document")
+def export_document(session: Session = Depends(get_session)) -> Response:
+    """导出当前会话的河道模型分析报告（DOCX）。
+
+    只读快照：不运行模型、不推进 revision、不写项目或报告。
+    生成在会话锁之外执行，第三方排版耗时不会阻塞其他请求。
+    """
+    from ..river_document import (
+        DOCX_MIME, RiverDocumentError, RiverDocumentUnavailable,
+        build_river_document,
+    )
+
+    if not session.operation_lock.acquire(blocking=False):
+        raise HTTPException(409, "当前会话正在处理任务，请完成后再重试",
+                            headers={"X-Session-Conflict": "busy"})
+    try:
+        try:
+            identity = session.data_identity
+        except Exception:
+            identity = {}
+        df = session.df
+        try:
+            rows = int(len(df)) if df is not None else 0
+        except Exception:
+            rows = 0
+        time_range = None
+        if df is not None and rows and "datetime" in getattr(df, "columns", []):
+            try:
+                time_range = [str(df["datetime"].min()), str(df["datetime"].max())]
+            except Exception:
+                time_range = None
+        sample_meta = None
+        if df is not None:
+            value = getattr(df, "attrs", {}).get("sample_meta")
+            sample_meta = dict(value) if isinstance(value, dict) else None
+        try:
+            river_ui = copy.deepcopy(session.river_ui) if isinstance(session.river_ui, dict) else {}
+        except Exception as exc:
+            logger.exception("河道分析文档快照复制失败")
+            raise HTTPException(503, "文档生成暂不可用，请稍后重试；当前会话数据未改变") from exc
+        snapshot = {
+            "river_ui": river_ui,
+            "data_identity": identity,
+            "data_filename": session.data_filename,
+            "rows": rows,
+            "time_range": time_range,
+            "sample_meta": sample_meta,
+            "analysis_revision": session.analysis_revision,
+            "results_revision": session.results_revision,
+            "target_water_class": session.target_water_class,
+            "project_name": "",
+        }
+        project_id = session.project_id
+    finally:
+        session.operation_lock.release()
+
+    snapshot["project_name"] = _project_name(project_id)
+    try:
+        content, filename = build_river_document(snapshot)
+    except RiverDocumentError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RiverDocumentUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("河道分析文档生成失败")
+        raise HTTPException(503, "文档生成暂不可用，请稍后重试；当前会话数据未改变") from exc
+    disposition = (
+        "attachment; filename=\"river_analysis_report.docx\"; "
+        f"filename*=UTF-8''{quote(filename, safe='')}"
+    )
+    return Response(content=content, media_type=DOCX_MIME, headers={
+        "Content-Disposition": disposition,
+        "Cache-Control": "no-store",
+    })

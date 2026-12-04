@@ -285,6 +285,8 @@ export const api = {
   /** @param {JsonObject} body @param {AbortSignal} [signal] */
   setCruiseAlignment: (body, signal) => request('/river/alignment', {method:'POST',body,signal}),
   riverParams: () => request('/river/params'),
+  /** @returns {Promise<Blob>} */
+  riverDocument: () => requestBlob('/river/export/document', {}),
   /** @param {import('../types/contracts').RiverInitRequest} [payload] */
   riverInit: (payload) => request('/river/init', { method: 'POST', body: payload || {} }),
   /** @param {import('../types/contracts').HydroRequest} [payload] */

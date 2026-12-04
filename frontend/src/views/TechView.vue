@@ -22,6 +22,7 @@ import WaterQualityGridTech from '../components/WaterQualityGridTech.vue'
 import InverseValidationTech from '../components/InverseValidationTech.vue'
 import RagEvaluationTech from '../components/RagEvaluationTech.vue'
 import ContextSourceFocus from '../components/ContextSourceFocus.vue'
+import RiverDocumentExport from '../components/RiverDocumentExport.vue'
 
 const store = useSessionStore()
 const route = useRoute()
@@ -34,6 +35,7 @@ const toolEntries = [
   { id: 'rag-search', title: '治理案例检索', description: '搜索治理资料并查看相关原文' },
   { id: 'water-quality-grid', title: '水质正演模型', description: '查看水动力、扩散和网格验证结果' },
   { id: 'single-source-validation', title: '单源反演验证', description: '查看受控算例及源头判断条件' },
+  { id: 'river-document', title: '河道分析文档导出', description: '将本次模型的参数与结果导出为 Word 文档' },
   { id: 'data-overview', title: '数据统计概览', description: '查看当前监测指标的均值和极值' },
 ]
 const sourceTools = { '#rag_help': 'rag-search', '#grid_help': 'water-quality-grid' }
@@ -127,6 +129,16 @@ async function runBlackSpots() {
       <section v-else-if="activeTool.id === 'single-source-validation'" class="block">
         <div class="block-head"><h2 class="bt">受控单源反演与拒绝机制</h2><span class="scope-tag">离线受控验证</span></div>
         <InverseValidationTech />
+      </section>
+
+      <section v-else-if="activeTool.id === 'river-document'" class="block">
+        <div class="block-head"><h2 class="bt">河道分析文档导出</h2><span class="scope-tag">当前会话 · Word</span></div>
+        <p class="desc">
+          把本次河道模型的参数、水动力和污染事件结果整理为可编辑的 Word 文档。
+          报告同时写入数据身份、参数来源、两种超标统计口径和模型适用边界，
+          避免把情景模拟读成现场监测或责任认定。
+        </p>
+        <RiverDocumentExport />
       </section>
 
       <section v-else-if="activeTool.id === 'data-overview'" class="block">
