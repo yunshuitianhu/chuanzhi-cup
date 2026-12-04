@@ -6,7 +6,7 @@
  * 边界说明都在后端 `backend/river_document.py` 生成，前端不拼报告正文。
  */
 import { computed, onMounted, ref } from 'vue'
-import { api } from '../api/client'
+import { api, errorMessage } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { toastErr, toastOk } from '../composables/useToast'
 import { riverDocumentFilename } from '../utils/riverDocument'
@@ -37,7 +37,7 @@ async function refresh() {
   try {
     await store.refreshProjects()
   } catch (error) {
-    loadError.value = error.message
+    loadError.value = errorMessage(error)
   } finally {
     checking.value = false
   }
@@ -60,7 +60,7 @@ async function download() {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     toastOk('河道分析文档已生成')
   } catch (error) {
-    toastErr(`文档导出失败：${error.message}`)
+    toastErr(`文档导出失败：${errorMessage(error)}`)
   } finally {
     busy.value = false
   }
