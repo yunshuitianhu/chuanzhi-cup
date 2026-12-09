@@ -100,6 +100,8 @@ def search(payload: SearchRequest, session: Session = Depends(get_exclusive_sess
     """语义检索治理案例。
 
     Body: { query: str, top_k?: int }
+    同时保存最近一次检索到会话证据，供文档导出和后续页面引用；
+    不推进 analysis/results revision，也不改写项目数据。
     """
     query = payload.query.strip()
     if not query:
@@ -113,4 +115,6 @@ def search(payload: SearchRequest, session: Session = Depends(get_exclusive_sess
         # 内核在索引缺失/依赖问题时返回 {"状态": ..., "建议": ...}
         raise HTTPException(503, data.get("状态", "知识库不可用"))
 
-    return {**data,'retrieval_id':register_retrieval(session,data)}
+    retrieval_id = register_retrieval(session, data)
+    session.tool_evidence['search_treatment_cases'] = json.dumps(data, ensure_ascii=False)
+    return {**data, 'retrieval_id': retrieval_id}

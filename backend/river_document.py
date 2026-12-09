@@ -172,10 +172,7 @@ def _safe_data_filename(name: Any) -> str:
 def _identity_rows(snapshot: dict) -> list[tuple[str, str]]:
     identity = _dict(snapshot.get("data_identity"))
     filename = _safe_data_filename(snapshot.get("data_filename"))
-    try:
-        rows_count = int(snapshot.get("rows") or 0)
-    except (TypeError, ValueError):
-        rows_count = 0
+    rows_count = _row_count(snapshot)
     if rows_count == 0 and not filename:
         return [
             ("数据身份", "未载入走航监测数据；本次使用手工情景参数"),
@@ -197,6 +194,512 @@ def _identity_rows(snapshot: dict) -> list[tuple[str, str]]:
         rows.append(("示例编号", _text(sample.get("id"))))
         rows.append(("示例版本", _text(sample.get("version"))))
     return rows
+
+
+def _parse_list(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _row_count(snapshot: dict) -> int:
+    try:
+        return int(snapshot.get("rows") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _truncate(value: Any, limit: int = 600) -> str:
+    text = _text(value)
+    return text if len(text) <= limit else text[:limit] + "…（节选）"
+
+
+def _black_spot_block(report: "_ReportBuilder", black: dict, identity: dict) -> None:
+    report.heading("（一）黑臭与异常筛查", 2)
+    if not isinstance(black, dict) or not black:
+        report.body("本次会话尚未保存黑臭筛查结果；可在工具页运行「黑臭筛查」后再导出。")
+        report.body(
+            "筛查方法：以氨氮和溶解氧的点级阈值做黑臭判定，参考《城市黑臭水体整治工作指南》(2015)；"
+            "时空增强评分只用于排序，热点数量不是污染源数量。"
+        )
+        return
+    metrics = [
+        ("黑点总数", "黑点总数"),
+        ("聚类热点数", "聚类热点数"),
+        ("增强评分最高", "增强评分最高"),
+        ("内梅罗指数最高", "内梅罗指数最高"),
+        ("氨氮峰值", "氨氮峰值(mg/L)"),
+        ("溶解氧最低", "溶解氧最低(mg/L)"),
+        ("非黑臭指数异常点数", "非黑臭指数异常点数"),
+        ("有效判定点数", "有效判定点数"),
+        ("未判定点数", "未判定点数"),
+        ("算法版本", "算法版本"),
+        ("证据版本", "证据版本"),
+    ]
+    rows = [(label, _text(black.get(key))) for label, key in metrics if black.get(key) is not None]
+    if rows:
+        report.kv_table(rows)
+    distribution = _dict(black.get("黑臭等级分布"))
+    if distribution:
+        report.table(
+            ["黑臭等级", "点位数"],
+            [(key, _text(value)) for key, value in distribution.items()],
+        )
+    clusters = _parse_list(black.get("聚类详情"))
+    cluster_rows = []
+    for cluster in clusters[:6]:
+        if not isinstance(cluster, dict):
+            continue
+        cluster_rows.append((
+            _text(cluster.get("cluster_id")),
+            _text(cluster.get("count")),
+            _text(cluster.get("黑臭等级")),
+            _text(cluster.get("空间跨度_m")),
+            _text(cluster.get("首末观测跨度_min")),
+            _text(cluster.get("主要触发指标")),
+            _text(cluster.get("需质控复核点数")),
+        ))
+    if cluster_rows:
+        report.table(
+            ["热点", "点位数", "等级", "空间跨度 m", "观测跨度 min", "主要触发指标", "需质控复核"],
+            cluster_rows,
+        )
+        report.body("热点是筛查聚类，不是污染源数量；孤立超标点仍保留点级预警。")
+    else:
+        report.body("本次未形成聚类热点；孤立超标点仍保留点级预警。")
+    if black.get("提示"):
+        report.body(_text(black.get("提示")))
+    standards = _dict(black.get("判定标准"))
+    if standards:
+        report.body("判定标准：" + "；".join(f"{key}：{_text(value)}" for key, value in standards.items()) + "。")
+    if black.get("筛查口径"):
+        report.body("筛查口径：" + _text(black.get("筛查口径")))
+    missing = black.get("缺失指标")
+    if isinstance(missing, list) and missing:
+        report.body(
+            "缺失指标：" + "、".join(_text(value) for value in missing)
+            + "；缺失会影响完整黑臭分级，不能把未判定点当作达标。"
+        )
+    quality = _dict(black.get("数据质量"))
+    if quality.get("需质控复核预警点数") is not None:
+        report.body(
+            "质控复核提示：本次有 " + _text(quality.get("需质控复核预警点数"))
+            + " 个预警点需要复核；标记不等于确认仪器故障，原始预警仍保留。"
+        )
+    if _dict(identity).get("kind") == "synthetic":
+        report.body("数据身份：仿真数据，仅用于受控算法校验，不能用于认定当地污染或现场准确率。")
+
+
+def _trace_block(report: "_ReportBuilder", trace: dict | None, prediction: dict | None,
+                 stale: bool, stale_reason: str | None, identity: dict) -> None:
+    report.heading("（二）多源污染溯源候选", 2)
+    method = (
+        "溯源方法：高德 POI、排污许可证、重点排污单位名录和国控站点分别查询、去重融合；"
+        "任一来源失败不阻断其他来源；政府公开数据优先于商业地图。"
+    )
+    if stale:
+        report.body(method)
+        reason = _text(_first(stale_reason, "项目或分析版本已变化"))
+        report.body(
+            f"当前会话保存过一次多源溯源查询，但查询后{reason}；"
+            "以下内容标注为上次查询快照，仅用于说明当时返回的候选，不得作为本次结论。"
+            "请重新运行「多源溯源排查」后再导出。"
+        )
+        stale_prediction = _dict(_dict(trace).get("污染源预测"))
+        if stale_prediction:
+            _render_stale_snapshot(report, _dict(trace), stale_prediction)
+        return
+    if not prediction:
+        report.body(method)
+        report.body("本次会话尚未保存多源溯源结果；可在工具页运行「多源溯源排查」或在对话中查询周边候选。")
+        return
+    trace = _dict(trace)
+    report.body(method)
+    status = str(prediction.get("状态") or "")
+    status_text = {
+        "predicted": "已生成候选排序",
+        "no_candidates": "没有可定位候选",
+        "synthetic": "仿真模式，不关联真实企业",
+    }.get(status, status or "未提供")
+    report.kv_table([
+        ("查询状态", status_text),
+        ("搜索中心", _text(_first(trace.get("搜索中心"), prediction.get("搜索中心")))),
+        ("搜索半径", f"{_text(_first(trace.get('搜索半径_m'), prediction.get('搜索半径_m')))} m"),
+        ("查询生成时间", _text(prediction.get("生成时间"))),
+        ("补充候选数", _text(trace.get("补充候选数")) if trace.get("补充候选数") is not None else "—"),
+        ("未纳入候选数", _text(prediction.get("未纳入企业数"))),
+        ("预测方向", _text(prediction.get("预测方向"))),
+    ])
+    if status == "synthetic":
+        report.body("当前数据身份为仿真；真实周边企业资料不作为仿真污染来源，本报告不展示真实企业候选。")
+        return
+    contributions = _dict(trace.get("各数据源贡献"))
+    if contributions:
+        report.table(
+            ["数据源", "返回记录数"],
+            [(key, _text(value)) for key, value in contributions.items()],
+        )
+        report.body(
+            "排污许可证、国控站点和重点排污单位名录为政府公开数据；"
+            "高德 POI 为商业地图补充资料，点位不等于实测排口。"
+        )
+    if trace.get("证据边界"):
+        report.body("证据边界：" + _text(trace.get("证据边界")))
+    candidates = [item for item in _parse_list(prediction.get("候选企业")) if isinstance(item, dict)]
+    top = prediction.get("首选企业")
+    if isinstance(top, dict) and top not in candidates:
+        candidates.insert(0, top)
+    if candidates:
+        report.table(
+            ["候选", "类型", "距离 m", "排序分", "数据来源", "匹配指标"],
+            [
+                (
+                    _text(candidate.get("名称")),
+                    _text(candidate.get("类型")),
+                    _text(candidate.get("距离_m")),
+                    _text(candidate.get("排序分")),
+                    _text(candidate.get("数据来源")),
+                    _text(candidate.get("匹配指标")),
+                )
+                for candidate in candidates[:5]
+            ],
+        )
+        for index, candidate in enumerate(candidates[:3], 1):
+            report.heading(f"候选 {index}：{_text(candidate.get('名称'))}", 3)
+            support = candidate.get("支持依据")
+            if isinstance(support, list) and support:
+                report.bullets([_text(value) for value in support])
+            gaps = candidate.get("缺口")
+            if isinstance(gaps, list) and gaps:
+                report.body("待核实：" + "；".join(_text(value) for value in gaps) + "。")
+        same = prediction.get("同分候选")
+        if isinstance(same, list) and len(same) > 1:
+            report.body("同分候选：" + "、".join(_text(value) for value in same) + "；现有依据不能区分先后。")
+    elif status == "no_candidates":
+        report.body("当前没有可定位候选。可补充含经纬度的数据、扩大搜索半径，或补充许可/排口 CSV 后重新查询。")
+        if trace.get("建议"):
+            report.body("查询建议：" + _text(trace.get("建议")))
+    else:
+        report.body("本次未返回可定位候选；请补充坐标、扩大搜索半径或重新查询。")
+    if prediction.get("排序说明"):
+        report.body("排序说明：" + _text(prediction.get("排序说明")))
+    if prediction.get("依据等级"):
+        report.body("依据等级：" + _text(prediction.get("依据等级")) + "。")
+    limitations = prediction.get("限制")
+    if isinstance(limitations, list) and limitations:
+        report.bullets([_text(value) for value in limitations])
+    report.body("候选排序分不是概率，也不代表已确认排放或污染责任；需现场核实排口连接、排放时段和水流输移。")
+    if _dict(identity).get("kind") == "synthetic" and status != "synthetic":
+        report.body("当前数据身份为仿真；候选资料只能作为受控流程测试，不得与真实企业或现场污染关联。")
+
+
+def _render_stale_snapshot(report: "_ReportBuilder", trace: dict, prediction: dict) -> None:
+    """明确标注为过期快照；展示当时返回的候选，不作当前结论。"""
+    status = str(prediction.get("状态") or "")
+    report.body(
+        "上次查询生成时间：" + _text(prediction.get("生成时间"))
+        + "；状态：" + _text(status or "未提供") + "。"
+    )
+    contributions = _dict(trace.get("各数据源贡献"))
+    if contributions:
+        report.table(
+            ["数据源（上次快照）", "返回记录数"],
+            [(key, _text(value)) for key, value in contributions.items()],
+        )
+    candidates = [item for item in _parse_list(prediction.get("候选企业")) if isinstance(item, dict)]
+    top = prediction.get("首选企业")
+    if isinstance(top, dict) and top not in candidates:
+        candidates.insert(0, top)
+    if candidates:
+        report.table(
+            ["上次快照候选", "类型", "距离 m", "排序分", "数据来源"],
+            [
+                (
+                    _text(candidate.get("名称")),
+                    _text(candidate.get("类型")),
+                    _text(candidate.get("距离_m")),
+                    _text(candidate.get("排序分")),
+                    _text(candidate.get("数据来源")),
+                )
+                for candidate in candidates[:5]
+            ],
+        )
+        report.body("以上为上次查询快照，已过期；不得作为本次排查或责任认定依据。")
+    elif status == "no_candidates":
+        report.body("上次查询状态为没有可定位候选；当时建议：" + _text(trace.get("建议") or "补充坐标或扩大半径"))
+    else:
+        report.body("上次查询未返回可定位候选。")
+    if prediction.get("排序说明"):
+        report.body("上次查询的排序说明：" + _text(prediction.get("排序说明")))
+    report.body("请重新运行多源溯源，并确保查询发生在最近一次数据/模型结果变化之后，再导出当前候选。")
+
+
+def _prediction_layer_block(report: "_ReportBuilder") -> None:
+    report.heading("（三）预测的两层含义", 2)
+    report.bullets([
+        "第一层是源候选预测：按距离接近度、已披露污染物匹配和多来源同名支持做可解释排序；"
+        "排序分不是概率，用于确定优先排查顺序。",
+        "第二层是污染扩散预测：在给定河段几何、流量、水位、排放位置/强度和反应参数下做恒定流情景计算；"
+        "不是实时预报，下一节给出本次情景结果。",
+        "两层都不确认污染源或责任；需要现场排口核查、同期排放资料和复测来验证。",
+    ])
+
+
+def _treatment_block(report: "_ReportBuilder", treatment: dict | None) -> None:
+    report.heading("（一）治理案例参考", 2)
+    if not isinstance(treatment, dict) or not treatment:
+        report.body(
+            "本次会话未取得治理案例检索结果；不补造案例，以下直接给出通用治理方向。"
+            "可在工具页或对话中检索治理案例后重新导出，以纳入资料证据。"
+        )
+        return
+    cases = [item for item in _parse_list(treatment.get("检索结果")) if isinstance(item, dict)]
+    if not cases:
+        report.body("本次治理案例检索没有返回可用案例；不补造引用。以下为通用治理方向。")
+        return
+    if treatment.get("查询"):
+        report.body("本次检索查询：" + _text(treatment.get("查询")) + "。")
+    report.body(
+        "以下为当前会话最近一次治理案例检索结果；未记录检索时的数据版本，使用前请核对。"
+        "治理案例来自本地整理资料，原始发布内容未独立核验；相似度不是治理效果或责任概率。"
+        "具体方法或数值引用须以证据ID和原文片段为准。"
+    )
+    report.table(
+        ["案例", "地点", "污染程度", "治理方法", "检索相似度"],
+        [
+            (
+                _text(case.get("标题")),
+                _text(case.get("地点")),
+                _text(case.get("污染程度")),
+                _text(case.get("治理方法")),
+                _text(case.get("相似度")),
+            )
+            for case in cases[:4]
+        ],
+    )
+    for index, case in enumerate(cases[:3], 1):
+        report.heading(f"案例 {index}：{_text(case.get('标题'))}", 3)
+        report.body(
+            f"地点：{_text(case.get('地点'))}；污染程度：{_text(case.get('污染程度'))}；"
+            f"检索相似度：{_text(case.get('相似度'))}（不是效果概率）。"
+        )
+        if case.get("治理方法"):
+            report.body("资料列出的治理方法：" + _text(case.get("治理方法")))
+        for snippet in _parse_list(case.get("证据片段"))[:2]:
+            if not isinstance(snippet, dict):
+                continue
+            report.body(
+                f"证据片段 {_text(snippet.get('证据ID'))}（{_text(snippet.get('章节'))}）："
+                + _truncate(snippet.get("原文"), 600)
+            )
+        source = case.get("来源文件")
+        notice = case.get("出处状态")
+        if source or notice:
+            report.body("来源：" + "；".join(_text(item) for item in (source, notice) if item) + "。")
+    total = treatment.get("共检索到")
+    if isinstance(total, int) and total > 4:
+        report.body(f"本次共返回 {total} 个案例；报告只列出前 4 个，其余未列出的案例不作为本报告依据。")
+    if treatment.get("引用要求"):
+        report.body("引用要求：" + _text(treatment.get("引用要求")))
+
+
+def _governance_rows(black: dict, prediction: dict, pollution: dict) -> list[tuple[str, str, str, str]]:
+    ammonia = _number(black.get("氨氮峰值(mg/L)"))
+    do_min = _number(black.get("溶解氧最低(mg/L)"))
+    hot_spots = _number(black.get("聚类热点数"))
+    black_total = _number(black.get("黑点总数"))
+    peak = _number(pollution.get("峰值浓度_mgL"))
+    exceed = _number(pollution.get("超标倍数"))
+    top = prediction.get("首选企业") if isinstance(prediction.get("首选企业"), dict) else None
+
+    def evidence(*parts: str) -> str:
+        values = [part for part in parts if part]
+        return "；".join(values) if values else "通用方向；本次未取得对应实测证据"
+
+    control_evidence = []
+    if top:
+        control_evidence.append(
+            f"首选候选 {_text(top.get('名称'))}，距离 {_text(top.get('距离_m'))} m，"
+            f"排序分 {_text(top.get('排序分'))}"
+        )
+    if ammonia is not None:
+        control_evidence.append(f"氨氮峰值 {_text(ammonia)} mg/L")
+    if do_min is not None:
+        control_evidence.append(f"DO 最低 {_text(do_min)} mg/L")
+    if peak is not None:
+        control_evidence.append(
+            f"模型峰值 {_text(peak)} mg/L"
+            + (f"，超标倍数 {_text(exceed)}" if exceed is not None else "")
+        )
+    oxygen_evidence = []
+    if do_min is not None and do_min < 2:
+        oxygen_evidence.append(f"DO 最低 {_text(do_min)} mg/L，存在低氧条件")
+    if black_total is not None and black_total > 0:
+        oxygen_evidence.append(f"黑点 {_text(black_total)} 个")
+    if hot_spots is not None and hot_spots > 0:
+        oxygen_evidence.append(f"热点 {_text(hot_spots)} 个")
+    organic_evidence = []
+    if peak is not None:
+        organic_evidence.append(f"模型峰值 {_text(peak)} mg/L")
+    if black_total is not None and black_total > 0:
+        organic_evidence.append(f"黑点 {_text(black_total)} 个")
+    return [
+        (
+            "控源截污与排口核查",
+            "建立入河排口清单，核查雨污混接、沿岸企业/养殖/施工排水；对候选排口和首选候选开展连接关系、排放时段核查。",
+            "先核实排口是否存在、是否入河、是否在排放；不能用距离或排序分直接认定责任。",
+            evidence(*control_evidence),
+        ),
+        (
+            "内源治理（底泥）",
+            "开展底泥污染调查；必要时清淤、原位覆盖或稳定化，并妥善处置底泥。",
+            "先检测底泥和上覆水；未评估扰动风险时不宜直接清淤，避免二次释放。",
+            evidence(*oxygen_evidence[:2]),
+        ),
+        (
+            "曝气复氧",
+            "在低 DO 热点和下游影响段评估曝气复氧，优化运行时段和能耗。",
+            "适用于 DO 偏低、耗氧负荷高的河段；需评估设备、岸电和运维条件。",
+            evidence(*oxygen_evidence),
+        ),
+        (
+            "活水循环与生态补水",
+            "评估引水/补水、泵站调度和活水循环，提升流速与复氧能力。",
+            "需保障水源水质和水量，避免把污染输移到下游敏感区。",
+            evidence(*oxygen_evidence),
+        ),
+        (
+            "生态修复",
+            "在控源和复氧基础上，评估水生植物、微生物、生态湿地等修复措施。",
+            "需适配河段、季节和水力条件；历史案例效果不能直接承诺为本地效果。",
+            evidence(*organic_evidence),
+        ),
+        (
+            "监测复测与效果评估",
+            "在热点、候选排口下游、模型峰值桩号和下游到达断面复测氨氮、DO、COD、浊度、pH；建议补充透明度和 ORP。",
+            "同点位、同方法、同口径对比；记录采样时间、坐标、流量和质控样。",
+            evidence(
+                "本次筛查/模型结果需要复测验证"
+                if (black_total or hot_spots or peak is not None or top) else ""
+            ),
+        ),
+    ]
+
+
+def _generic_governance_block(report: "_ReportBuilder", black: dict, prediction: dict,
+                              pollution: dict, identity: dict) -> None:
+    report.heading("（二）通用治理方向与本次核查重点", 2)
+    report.body(
+        "下表是结合本次筛查/模型结果和通用治理框架给出的候选方向，不是知识库检索结论，"
+        "不是治理效果承诺，也不认定具体责任主体。"
+    )
+    report.table(
+        ["治理方向", "候选措施", "核查/适用要点", "本次依据"],
+        _governance_rows(black, prediction, pollution),
+    )
+    report.body(
+        "一般实施顺序建议：先控源截污和排口核查，再评估内源治理与曝气复氧，"
+        "同步开展监测复测和效果评估；具体方案需现场调查、技术经济比选和审批。"
+    )
+    report.bullets([
+        "不得把候选排序、热点数量或模型浓度直接当作污染责任认定或处罚依据。",
+        "不得把历史治理案例的地点、数值和效果直接套用到当前河段；案例只借鉴思路。",
+        "涉及清淤、曝气、补水和生态修复时，应评估二次污染、能耗、水源和下游影响。",
+        "仿真数据只用于受控算法校验；治理方向不针对真实河段或真实企业。",
+    ])
+    if _dict(identity).get("kind") == "synthetic":
+        report.body("当前数据身份为仿真，以上治理方向仅用于流程演示，不能作为真实治理方案。")
+
+
+def _retest_block(report: "_ReportBuilder", black: dict, prediction: dict, pollution: dict) -> None:
+    report.heading("（三）复测与效果验证建议", 2)
+    top = prediction.get("首选企业") if isinstance(prediction.get("首选企业"), dict) else None
+    peak_chainage = pollution.get("排放位置_m")
+    rows = [
+        (
+            "热点/异常点",
+            "热点聚类中心及上下游 50—200 m；孤立异常点原位复测",
+            "氨氮、DO、COD、浊度、pH；建议补充透明度和 ORP",
+            "验证筛查结果和局部影响，区分真实异常与仪器/扰动",
+        ),
+        (
+            "候选排口/企业",
+            ("首选候选下游及上游对照：" + _text(top.get("名称"))) if top else "候选排口下游及上游对照（待现场确认）",
+            "氨氮、DO、COD、特征污染物、流量/流向",
+            "核实排口连接、同期排放和水流输移；不以距离或排序分认定责任",
+        ),
+        (
+            "模型峰值/下游",
+            ("模型排放位置附近及下游到达断面：" + _text(peak_chainage) + " m")
+            if peak_chainage is not None else "模型峰值桩号及下游到达断面（本次未运行模型时跳过）",
+            "氨氮/CBOD、DO；记录采样时间与流量",
+            "验证情景预测；模型值不能替代现场实测",
+        ),
+        (
+            "治理效果",
+            "治理前后同点位、同方法对比，并保留上游对照",
+            "上述指标 + 质控样；记录治理措施和运行时段",
+            "评估治理效果；单次复测不能确认污染责任",
+        ),
+    ]
+    report.table(["复测对象", "建议位置", "指标", "目的/判定"], rows)
+    report.body(
+        "当前系统未接入透明度和 ORP 的走航观测；补充这两项有助于按《城市黑臭水体整治工作指南》(2015)完整判定。"
+        "复测应记录采样时间、坐标、仪器校准、质控样和现场水流信息，并与本次结果同口径比较。"
+    )
+
+
+def _investigation_block(report: "_ReportBuilder", investigations: list) -> None:
+    items = [item for item in _parse_list(investigations) if isinstance(item, dict)]
+    if not items:
+        return
+    status_text = {
+        "open": "待排查", "planned": "已安排复测", "sampled": "已记录复测",
+        "reviewed": "已检查记录", "closed": "已结束本轮排查",
+    }
+    indicator_text = {
+        "ammonia": "氨氮", "do": "溶解氧", "cod": "COD", "ph": "pH",
+        "turbidity": "浊度", "sd": "透明度", "orp": "ORP",
+        "flow": "流量", "connection": "排口连接",
+    }
+    rows = []
+    for item in items[:8]:
+        draft = _dict(item.get("draft"))
+        retest = _dict(draft.get("retest"))
+        indicators = retest.get("indicators")
+        indicators_text = "、".join(
+            indicator_text.get(str(value), str(value))
+            for value in (indicators if isinstance(indicators, list) else [])
+        ) or "—"
+        origin = _dict(item.get("origin"))
+        rows.append((
+            _text(draft.get("title")),
+            status_text.get(str(draft.get("status")), _text(draft.get("status"))),
+            _text(retest.get("location")),
+            indicators_text,
+            _text(retest.get("plan")),
+            "AI 辅助建议（经用户确认）" if origin.get("analysis_card") else "人工录入",
+        ))
+    if not rows:
+        return
+    report.heading("（四）已建立的排查任务", 2)
+    report.table(["任务", "状态", "复测位置", "指标", "复测计划", "来源"], rows)
+    report.body(
+        "排查任务为人工录入或经用户确认的 AI 建议，均未独立核验；"
+        "完成排查不代表确认污染源或法律责任。"
+    )
+
+
+def _governance_block(report: "_ReportBuilder", snapshot: dict, black: dict,
+                      prediction: dict, pollution: dict, investigations: list,
+                      identity: dict) -> None:
+    report.heading("四、治理建议", 1)
+    report.body(
+        "以下分为知识库案例参考和通用治理方向。案例与资料未独立核验，通用方向也不是针对具体责任主体的治理方案；"
+        "实施前需现场调查、方案比选和效果评估。"
+    )
+    _treatment_block(report, _dict(snapshot.get("treatment")))
+    _generic_governance_block(report, black, prediction, pollution, identity)
+    _retest_block(report, black, prediction, pollution)
+    _investigation_block(report, investigations)
 
 
 def _river_name(init: dict, form: dict) -> str:
@@ -637,12 +1140,19 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     report.spacer()
 
     identity = _dict(snapshot.get("data_identity"))
+    rows_count = _row_count(snapshot)
+    data_filename = _safe_data_filename(snapshot.get("data_filename"))
+    identity_label = (
+        _text(_first(identity.get("label"), "来源未核验的数据"))
+        if (rows_count or data_filename) else
+        "未载入走航监测数据；本次使用手工情景参数"
+    )
     meta_rows: list[tuple[str, str]] = [
         ("生成时间", now.strftime("%Y-%m-%d %H:%M")),
         ("项目", _text(_first(snapshot.get("project_name"), "临时会话（未保存项目）"))),
         ("河道", river_name),
-        ("数据身份", _text(_first(identity.get("label"), "来源未核验的数据"))),
-        ("监测记录", f"{int(snapshot.get('rows') or 0)} 条"),
+        ("数据身份", identity_label),
+        ("监测记录", f"{rows_count} 条"),
         ("分析修订", f"analysis_revision={snapshot.get('analysis_revision', '—')}；"
                      f"results_revision={snapshot.get('results_revision', '—')}"),
     ]
@@ -652,6 +1162,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         "本报告由当前会话的模型输入与计算结果自动生成，未新增现场采样、仪器校准或人员复核。",
         "结果为给定河段几何、边界条件和排放情景下的模拟，不是实时预报，也不等于现场监测达标结论。",
         "模型浓度、超标统计和候选来源排序均不能直接用于认定污染责任、处罚或整改责任。",
+        "多源溯源候选和治理案例只作排查参考：排序分不是概率，案例未独立核验，均不构成责任认定。",
         "河段几何、糙率、流量和反应参数须经现场核实与率定；GPS 累计航程建议未经独立参考线核验。",
     ]
     if _is_tidal(form, hydro):
@@ -717,10 +1228,28 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     report.kv_table(_identity_rows(snapshot))
     report.spacer()
 
-    # 二、水动力
-    report.heading("二、水动力计算结果", 1)
+    # 二、异常筛查与污染溯源（核心能力）
+    report.heading("二、异常筛查与污染溯源", 1)
+    _black_spot_block(report, _dict(snapshot.get("black_spots")), identity)
+    _trace_block(
+        report,
+        _dict(snapshot.get("trace")),
+        _dict(snapshot.get("prediction")),
+        bool(snapshot.get("trace_stale")),
+        snapshot.get("trace_stale_reason"),
+        identity,
+    )
+    _prediction_layer_block(report)
+    report.spacer()
+
+    # 三、污染扩散预测（原河道模型结果）
+    report.heading("三、污染扩散预测（情景模拟）", 1)
+    report.body(
+        "本节是预测的第二层：在给定河段几何、上游流量、下游水位、排放位置/强度和反应参数下，"
+        "计算污染物沿河迁移与浓度变化。它是恒定流情景模拟，不是实时预报；源强和参数需现场核实。"
+    )
     if hydro:
-        report.heading("（一）计算设置", 2)
+        report.heading("（一）水动力计算设置", 2)
         hydro_settings: list[tuple[str, str]] = [
             ("工况", _text(_first(hydro.get("工况"), "恒定流" if not _is_tidal(form, hydro) else "非恒定（潮汐）"))),
             ("上游流量", f"{_text(_first(form.get('upstream_flow_m3s'), init.get('平均流量_m3s')))} m³/s"),
@@ -731,7 +1260,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         ]
         report.kv_table(hydro_settings)
         report.spacer()
-        report.heading("（二）结果摘要", 2)
+        report.heading("（二）水动力结果摘要", 2)
         tidal = _is_tidal(form, hydro)
         credibility = hydro.get("结果可信度") or (
             "非恒定/潮汐工况存在已确认的数值缺陷，结果不得作为正式结论"
@@ -755,10 +1284,13 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         report.body("本次尚未运行水动力模拟。缺少流速场时，污染事件模拟不可用。")
     report.spacer()
 
-    # 三、污染事件
-    report.heading("三、污染事件模拟结果", 1)
+    # 污染事件结果（继续第三节）
+    report.body(
+        "以下污染事件结果是在上述水动力场上叠加给定排放情景得到的浓度预测；"
+        "源强、排放位置和排放时段是情景假设，不是已确认的排污事实。"
+    )
     if pollution:
-        report.heading("（一）情景设置", 2)
+        report.heading("（三）污染事件情景设置", 2)
         pollutant = _text(pollution.get("污染物"))
         pollutant_name = {"ammonia": "氨氮", "cbod": "CBOD"}.get(str(pollution.get("污染物")), pollutant)
         standard = _dict(pollution.get("相对标准限值"))
@@ -781,7 +1313,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         report.kv_table(scenario)
         report.spacer()
 
-        report.heading("（二）结果摘要", 2)
+        report.heading("（四）污染事件结果摘要", 2)
         result_rows: list[tuple[str, str]] = [
             ("峰值浓度", f"{_text(pollution.get('峰值浓度_mgL'))} mg/L"),
             ("峰值时刻", f"{_text(pollution.get('峰值时刻_h'))} h"),
@@ -802,7 +1334,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
             report.body("下游到达判定：" + _text(arrival.get("判定口径")) + "。")
         report.spacer()
 
-        report.heading("（三）两种统计口径", 2)
+        report.heading("（五）两种统计口径", 2)
         report.body(
             "两个口径的基准不同，结论未必一致：一个回答“是否超过所选标准限值”，"
             "另一个回答“本次排放相对监测基线改变了多少”。节点数随水质网格细分变化，"
@@ -833,7 +1365,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         reaction = _dict(pollution.get("反应模型"))
         diagnostics = _dict(pollution.get("反应核算"))
         if reaction or diagnostics:
-            report.heading("（四）反应核算", 2)
+            report.heading("（六）反应核算", 2)
             if reaction:
                 reaction_rows: list[tuple[str, str]] = [
                     ("反应模型版本", _text(reaction.get("version"))),
@@ -856,7 +1388,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
 
         balance = _dict(pollution.get("质量核算"))
         if balance:
-            report.heading("（五）质量核算", 2)
+            report.heading("（七）质量核算", 2)
             balance_rows: list[tuple[str, ...]] = []
             names = {"cbod": "CBOD", "ammonia": "氨氮", "do": "溶解氧", "nitrate": "硝酸盐氮"}
             for key, item in balance.items():
@@ -882,7 +1414,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
 
         numerical = _dict(pollution.get("数值诊断"))
         if numerical:
-            report.heading("（六）数值诊断", 2)
+            report.heading("（八）数值诊断", 2)
             numerical_rows: list[tuple[str, str]] = [
                 ("请求时间步长", f"{_text(numerical.get('requested_dt_s'))} s"),
                 ("实际最小步长", f"{_text(numerical.get('actual_min_dt_s'))} s"),
@@ -910,8 +1442,20 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         report.body("本次尚未运行污染事件模拟。水动力结果可单独用于流速与水位情景分析，但不含浓度预测。")
     report.spacer()
 
-    # 四、参数来源与不确定性
-    report.heading("四、参数来源与不确定性", 1)
+    # 四、治理建议
+    _governance_block(
+        report,
+        snapshot,
+        _dict(snapshot.get("black_spots")),
+        _dict(snapshot.get("prediction")),
+        pollution,
+        snapshot.get("investigations"),
+        identity,
+    )
+    report.spacer()
+
+    # 五、参数来源与不确定性
+    report.heading("五、参数来源与不确定性", 1)
     source_text = init.get("参数来源")
     confidence = _dict(init.get("参数置信度"))
     if source_text:
@@ -951,8 +1495,8 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     ])
     report.spacer()
 
-    # 五、适用边界
-    report.heading("五、适用边界与禁止用途", 1)
+    # 六、适用边界
+    report.heading("六、适用边界与禁止用途", 1)
     report.bullets([
         "当前 Web 只开放一维恒定流情景；潮汐、支汊、二维回流和实时预报不在本次结果范围内。",
         "模拟浓度与超标统计是情景计算结果，不能替代现场采样、实验室分析和执法监测。",
@@ -988,6 +1532,8 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         ("分析修订", _text(snapshot.get("analysis_revision"))),
         ("结果修订", _text(snapshot.get("results_revision"))),
         ("计算引擎", _text(_first(hydro.get("引擎"), init.get("计算引擎")))),
+        ("报告范围", "异常筛查、溯源候选、扩散预测、治理参考；未运行步骤明确标注"),
+        ("溯源与治理", "多源候选排序不是概率；治理案例为本地资料参考，未独立核验"),
         ("排版来源", _FORMAT_AGENT_NOTICE),
     ]
     report.kv_table(info_rows)

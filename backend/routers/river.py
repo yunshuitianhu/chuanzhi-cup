@@ -377,6 +377,22 @@ def _project_name(project_id: str) -> str:
         return ""
 
 
+def _json_object(value):
+    try:
+        data = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _tool_data(value):
+    """工具证据可能是 data 或 {ok,data} 包装；统一取出 data。"""
+    data = _json_object(value)
+    if data and isinstance(data.get("data"), dict) and "检索结果" not in data:
+        return data["data"]
+    return data
+
+
 @router.get("/export/document")
 def export_document(session: Session = Depends(get_session)) -> Response:
     """导出当前会话的河道模型分析报告（DOCX）。
@@ -417,6 +433,49 @@ def export_document(session: Session = Depends(get_session)) -> Response:
         except Exception as exc:
             logger.exception("河道分析文档快照复制失败")
             raise HTTPException(503, "文档生成暂不可用，请稍后重试；当前会话数据未改变") from exc
+        from ..source_prediction import current_prediction
+
+        black_spots = _json_object(session.black_spots_json)
+        stored_trace = _json_object(session.tool_evidence.get("search_nearby_pollution_sources"))
+        try:
+            prediction = current_prediction(session)
+        except Exception:
+            logger.exception("读取多源溯源预测失败，报告将标注未取得")
+            prediction = None
+        trace_stale = bool(stored_trace) and prediction is None
+        trace_stale_reason = ""
+        if trace_stale and stored_trace:
+            stored_prediction = stored_trace.get("污染源预测")
+            scope = stored_prediction.get("作用域") if isinstance(stored_prediction, dict) else None
+            current_scope = [session.project_id or "", session.analysis_revision, session.results_revision]
+            if isinstance(scope, list) and len(scope) == 3:
+                if scope[0] != current_scope[0]:
+                    trace_stale_reason = "项目已变化"
+                elif scope[1] != current_scope[1]:
+                    trace_stale_reason = "分析版本已变化"
+                elif scope[2] != current_scope[2]:
+                    trace_stale_reason = "结果版本已变化（例如运行了河道模型或其它分析）"
+                else:
+                    trace_stale_reason = "查询快照与当前会话不一致"
+            else:
+                trace_stale_reason = "查询快照缺少版本信息"
+        trace = stored_trace
+        treatment = (
+            _tool_data(session.tool_evidence.get("search_treatment_cases"))
+            or _tool_data(session.tool_evidence.get("report_treatment_cases"))
+        )
+        try:
+            investigation_items = (
+                session.investigations.get("items")
+                if isinstance(session.investigations, dict) else None
+            )
+            investigations = (
+                copy.deepcopy(investigation_items[:20])
+                if isinstance(investigation_items, list) else []
+            )
+        except Exception:
+            logger.exception("复制排查任务快照失败，报告将标注未取得")
+            investigations = []
         snapshot = {
             "river_ui": river_ui,
             "data_identity": identity,
@@ -427,6 +486,13 @@ def export_document(session: Session = Depends(get_session)) -> Response:
             "analysis_revision": session.analysis_revision,
             "results_revision": session.results_revision,
             "target_water_class": session.target_water_class,
+            "black_spots": black_spots,
+            "trace": trace,
+            "prediction": prediction,
+            "trace_stale": trace_stale,
+            "trace_stale_reason": trace_stale_reason,
+            "treatment": treatment,
+            "investigations": investigations,
             "project_name": "",
         }
         project_id = session.project_id

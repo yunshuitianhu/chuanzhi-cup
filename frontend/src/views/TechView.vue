@@ -134,8 +134,8 @@ async function runBlackSpots() {
       <section v-else-if="activeTool.id === 'river-document'" class="block">
         <div class="block-head"><h2 class="bt">河道分析文档导出</h2><span class="scope-tag">当前会话 · Word</span></div>
         <p class="desc">
-          把本次河道模型的参数、水动力和污染事件结果整理为可编辑的 Word 文档。
-          报告同时写入数据身份、参数来源、两种超标统计口径和模型适用边界，
+          把本次会话的黑臭筛查、多源溯源候选、污染扩散预测和治理参考整理为可编辑的 Word 文档。
+          报告同时写入数据身份、参数来源、两种超标统计口径、预测边界和复测建议，
           避免把情景模拟读成现场监测或责任认定。
         </p>
         <RiverDocumentExport />

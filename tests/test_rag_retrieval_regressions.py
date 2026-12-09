@@ -125,6 +125,21 @@ class RagRetrievalTests(unittest.TestCase):
         with patch('backend.routers.rag.search_treatment_cases',return_value=json.dumps({'检索结果':[],'共检索到':0,'查询':'河道'})):
             self.assertEqual(client.post('/api/rag/search',json={'query':'河道'}).status_code,200)
 
+    def test_api_success_stores_last_treatment_evidence_without_revision_change(self):
+        from backend.session import STORE
+        client=TestClient(app)
+        sid=client.get('/api/session').json()['session_id']
+        self.addCleanup(STORE.drop,sid)
+        session=STORE.get(sid)
+        before=session.results_revision
+        payload={'检索结果':[{'标题':'受控治理案例','证据片段':[]}],'共检索到':1,'查询':'河道'}
+        with patch('backend.routers.rag.search_treatment_cases',return_value=json.dumps(payload,ensure_ascii=False)):
+            response=client.post('/api/rag/search',headers={'X-Session-Id':sid},json={'query':'河道'})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(session.results_revision,before)
+        stored=json.loads(session.tool_evidence['search_treatment_cases'])
+        self.assertEqual(stored['检索结果'][0]['标题'],'受控治理案例')
+
     def test_evaluation_does_not_credit_foreign_id_wrong_number_or_wrong_source(self):
         question={'evidence':[{'source_file':'a.md','required_text':'12万元'}]}
         context=[{'id':'a0','source_file':'a.md','text':'**投资**：12万元'}]
