@@ -282,9 +282,12 @@ async function load() {
     if (disposed || version !== loadVersion) return
     data.value = result
     emit('availability',result.samples?.length || 0)
-    emit('warnings', (result.samples || []).filter(sample => sample.warning).map(sample => ({
+    const warningSource = Array.isArray(result.warnings)
+      ? result.warnings
+      : (result.samples || []).filter(sample => sample.warning)
+    emit('warnings', warningSource.map(sample => ({
       id: sample.id, time: sample.time || '', coord: sample.coord || null, grade: sample.grade || '',
-      severity: sample.warning_detail?.severity_label || '',
+      severity: sample.grade || sample.severity || sample.warning_detail?.severity_label || '',
     })))
     render(true)
     focusEvidence()

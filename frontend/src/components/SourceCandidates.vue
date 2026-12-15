@@ -3,7 +3,7 @@ import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {RouterLink} from 'vue-router'
 import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
-import {candidateStatusLabels,isSyntheticStatus,previewMatches} from '../utils/sourceCandidates'
+import {candidateInputDigest,candidateStatusLabels,isSyntheticStatus,previewMatches} from '../utils/sourceCandidates'
 const props=defineProps({
   selectedId:{default:null},
   warnings:{type:Array,default:()=>[]},
@@ -27,42 +27,54 @@ const disabledReason=computed(()=>{
   return ''
 })
 const canLoad=computed(()=>!disabledReason.value && !loading.value)
+let activeRequest=false
+function currentCsv(){return (candidatesCsv.value||'').trim()}
 function currentContext(){
   const workspace=store.workspaceRevision,projectId=store.projectState.current?.id??null
   const analysisRevision=store.status.analysis_revision??0,resultsRevision=store.status.results_revision??0
-  const sampleId=props.selectedId
+  const sampleId=props.selectedId,csv=currentCsv()
   return {
-    workspace,projectId,analysisRevision,resultsRevision,sampleId,
+    workspace,projectId,analysisRevision,resultsRevision,sampleId,csv,
     current:()=>!disposed&&!store.switchingProject&&workspace===store.workspaceRevision
       &&projectId===(store.projectState.current?.id??null)
       &&analysisRevision===(store.status.analysis_revision??0)
       &&resultsRevision===(store.status.results_revision??0)
-      &&sampleId===props.selectedId,
+      &&sampleId===props.selectedId&&csv===currentCsv(),
   }
 }
 function invalidate(message=false){
+  const wasActive=!!result.value||loading.value||activeRequest
   requestToken++;controller?.abort();controller=null;loading.value=false;error.value=''
-  if(result.value && message)stale.value=true
+  activeRequest=false
+  if(wasActive&&message)stale.value=true
   result.value=null
 }
 watch(()=>[store.workspaceRevision,store.projectState.current?.id,store.status.analysis_revision,
   store.status.results_revision,props.selectedId],()=>invalidate(true))
-watch(candidatesCsv,()=>{if(result.value)invalidate(true)})
+watch(candidatesCsv,()=>invalidate(true),{flush:'sync'})
 async function load(){
   const captured=currentContext()
   if(!canLoad.value||!captured.current())return
   requestToken++;controller?.abort();controller=new AbortController()
   const token=requestToken
-  loading.value=true;error.value='';stale.value=false;result.value=null
-  const body={sample_id:captured.sampleId,project_id:captured.projectId,
-    analysis_revision:captured.analysisRevision,results_revision:captured.resultsRevision}
-  const csv=(candidatesCsv.value||'').trim()
-  if(csv)body.candidates_csv=csv
+  loading.value=true;activeRequest=true;error.value='';stale.value=false;result.value=null
+  const csv=captured.csv
   try{
+    let digest
+    try{digest=await candidateInputDigest(csv)}
+    catch(e){
+      if(token===requestToken)error.value='当前环境无法校验补充CSV摘要，请刷新页面后重试。'
+      return
+    }
+    if(token!==requestToken||!captured.current())return
+    const body={sample_id:captured.sampleId,project_id:captured.projectId,
+      analysis_revision:captured.analysisRevision,results_revision:captured.resultsRevision,
+      candidate_input_digest:digest}
+    if(csv)body.candidates_csv=csv
     const data=await api.sourceCandidates(body,controller.signal)
     if(token!==requestToken||!captured.current())return
-    if(!previewMatches(data,captured)){
-      error.value='返回的候选清单与当前项目、版本或预警点不一致，已丢弃；请重新查看。';return
+    if(!previewMatches(data,{...captured,candidateInputDigest:digest})){
+      error.value='返回的候选清单与当前项目、版本、预警点或补充输入不一致，已丢弃；请重新查看。';return
     }
     if(isSyntheticStatus(store.status)&&!data.synthetic){
       error.value='仿真数据下返回的身份不一致，已丢弃候选清单。';return
@@ -74,7 +86,7 @@ async function load(){
   }catch(e){
     if(token===requestToken&&captured.current()&&e.name!=='AbortError')
       error.value=e.message||'候选清单加载失败，请稍后重试。'
-  }finally{if(token===requestToken)loading.value=false}
+  }finally{if(token===requestToken){loading.value=false;activeRequest=false}}
 }
 function choose(event){
   const value=event.target?.value
@@ -106,7 +118,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
     <details class="csv-extra">
       <summary>补充候选/线索 CSV（可选，仅本次预览，不保存）</summary>
       <p>列：名称,类型,纬度,经度,坐标系,数据来源,数据日期,来源链接,人工确认。类型可为“用户标记”“排口”“仿真测试位置”“企业/POI/许可证/名录”。企业、POI、许可证和名录只列资料线索，不换算为排口或桩号；仿真数据下用户提供的真实名称与坐标不会进入候选或响应。</p>
-      <textarea v-model="candidatesCsv" rows="4" :disabled="loading" aria-label="补充候选线索CSV" placeholder="名称,类型,纬度,经度,坐标系,数据来源,数据日期,来源链接,人工确认" />
+      <textarea v-model="candidatesCsv" rows="4" aria-label="补充候选线索CSV" placeholder="名称,类型,纬度,经度,坐标系,数据来源,数据日期,来源链接,人工确认" />
     </details>
     <div class="actions">
       <button type="button" class="simple-primary" :disabled="!canLoad" @click="load">{{loading?'正在核对候选来源…':'排查可能来源'}}</button>
@@ -166,8 +178,10 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <h4>资料线索（{{result.leads.length}}，不作为候选、不换算桩号）</h4>
         <ul>
           <li v-for="lead in result.leads" :key="lead.candidate_id">
-            <strong>{{lead.name}}</strong>{{lead.input_type?'（'+lead.input_type+'）':''}} · 来源：{{lead.source||'未提供'}} · 日期：{{lead.data_date || '未提供'}}
-            <span v-if="lead.status==='excluded_synthetic'" class="warning">[仿真模式已排除，不返回真实名称与坐标]</span>
+            <strong>{{lead.name}}</strong>
+            <template v-if="lead.fields_redacted"> · 已脱敏（不返回用户任何自由文本字段）</template>
+            <template v-else>{{lead.input_type?'（'+lead.input_type+'）':''}} · 来源：{{lead.source||'未提供'}} · 日期：{{lead.data_date || '未提供'}}</template>
+            <span v-if="lead.status==='excluded_synthetic'" class="warning">[仿真模式已排除，不回显真实名称、坐标或自由文本]</span>
             <p class="hint">{{lead.reason}}</p>
           </li>
         </ul>

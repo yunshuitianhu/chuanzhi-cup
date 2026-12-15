@@ -3,19 +3,23 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {pathToFileURL,fileURLToPath} from 'node:url'
 import {createRequire} from 'node:module'
+import {createHash} from 'node:crypto'
 
 const project=fileURLToPath(new URL('../../',import.meta.url))
 const require=createRequire(pathToFileURL(project+'/frontend/package.json'))
 const {parse,compileScript}=await import(pathToFileURL(require.resolve('@vue/compiler-sfc')).href)
 const vueURL=pathToFileURL(project+'/frontend/node_modules/vue/dist/vue.runtime.esm-bundler.js').href
 const {createRenderer,nextTick,reactive,h}=await import(vueURL)
-const {previewMatches,isSyntheticStatus,candidateStatusLabels}=await import(pathToFileURL(project+'/frontend/src/utils/sourceCandidates.js').href)
+const {candidateInputDigest,previewMatches,isSyntheticStatus,candidateStatusLabels}=await import(pathToFileURL(project+'/frontend/src/utils/sourceCandidates.js').href)
+const sha=text=>createHash('sha256').update(text||'','utf8').digest('hex')
+const EMPTY=sha('')
 const renderer=createRenderer({
   createElement:tag=>({tag,children:[]}),createText:text=>({text}),createComment:text=>({text}),
   insert(node,parent){parent.children.push(node)},remove(){},setText(){},setElementText(){},
   parentNode:()=>null,nextSibling:()=>null,patchProp(){},
 })
 const settle=async()=>{await nextTick();await new Promise(resolve=>setImmediate(resolve));await nextTick()}
+const waitFor=async(predicate,ms=300)=>{const end=Date.now()+ms;while(!predicate()){if(Date.now()>end)throw new Error('waitFor timeout');await new Promise(resolve=>setTimeout(resolve,5))}}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}}
 let serial=0
 globalThis.__sourceCandidateMocks={}
@@ -60,7 +64,8 @@ function preview(extra={}){
   return {
     version:'source-candidates-v1',synthetic:false,synthetic_notice:null,
     scope:{project_id:'project-a',analysis_revision:2,results_revision:3,
-      data_version:'d'.repeat(64),alignment_fingerprint:null,warning:{sample_id:5}},
+      data_version:'d'.repeat(64),alignment_fingerprint:null,
+      candidate_input_digest:EMPTY,warning:{sample_id:5}},
     warning:{sample_id:5,record_id:6,label:'采样点 #6',time:'2026-01-01T00:00:00',
       coord:[0,0],grade:'预警',nemerow_raw:2.5,values:{ammonia_nitrogen:8,dissolved_oxygen:1}},
     reference:{direction_confirmed:true,ignored_playback_reference:false,sample_time_declared:false,
@@ -70,15 +75,26 @@ function preview(extra={}){
     leads:[],notices:['仅候选清单'],...extra,
   }
 }
+function responseFor(body,extra={}){
+  const base=preview(extra)
+  return {...base,scope:{...base.scope,warning:{sample_id:body.sample_id},
+    candidate_input_digest:sha(body.candidates_csv||'')}}
+}
 
-test('客户端候选版本校验与仿真身份识别',()=>{
-  const captured={projectId:'project-a',analysisRevision:2,resultsRevision:3,sampleId:5}
+test('客户端候选版本校验、CSV摘要与仿真身份识别',async()=>{
+  const captured={projectId:'project-a',analysisRevision:2,resultsRevision:3,sampleId:5,
+    candidateInputDigest:EMPTY}
+  assert.equal(await candidateInputDigest(''),EMPTY)
+  assert.equal(await candidateInputDigest('abc'),sha('abc'))
   assert.equal(previewMatches(preview(),captured),true)
   assert.equal(previewMatches(preview({scope:{...preview().scope,project_id:'other'}}),captured),false)
   assert.equal(previewMatches(preview({scope:{...preview().scope,analysis_revision:3}}),captured),false)
   assert.equal(previewMatches(preview({scope:{...preview().scope,results_revision:4}}),captured),false)
   assert.equal(previewMatches(preview({scope:{...preview().scope,data_version:'bad'}}),captured),false)
+  assert.equal(previewMatches(preview({scope:{...preview().scope,candidate_input_digest:sha('other')}}),captured),false)
+  assert.equal(previewMatches(preview({scope:{...preview().scope,candidate_input_digest:'bad'}}),captured),false)
   assert.equal(previewMatches(preview({warning:{...preview().warning,sample_id:6}}),captured),false)
+  assert.equal(previewMatches(preview(),{...captured,candidateInputDigest:sha('changed')}),false)
   assert.equal(isSyntheticStatus({data_identity:{kind:'synthetic'}}),true)
   assert.equal(isSyntheticStatus({sample_meta:{data_kind:'synthetic'}}),true)
   assert.equal(isSyntheticStatus({data_identity:{kind:'unknown'},sample_meta:null}),false)
@@ -106,7 +122,7 @@ test('未选择预警点或未检测时禁用入口并说明原因，不发起�
 
 test('点击排查可能来源只调用只读候选预览并按当前作用域带补充CSV',async()=>{
   const calls=[]
-  const api={sourceCandidates:async(body,signal)=>{calls.push({body,signal:!!signal});return preview()}}
+  const api={sourceCandidates:async(body,signal)=>{calls.push({body,signal:!!signal});return responseFor(body)}}
   const s=store()
   const view=await mount(api,s,{selectedId:5,warnings:[{id:5,time:'t',severity:'预警'}]})
   try{
@@ -114,8 +130,9 @@ test('点击排查可能来源只调用只读候选预览并按当前作用域�
     view.state.candidatesCsv='名称,类型,纬度,经度\n仿真测试位置A,仿真测试位置,0,0'
     await view.state.load()
     assert.equal(calls.length,1)
+    const csv='名称,类型,纬度,经度\n仿真测试位置A,仿真测试位置,0,0'
     assert.deepEqual(calls[0].body,{sample_id:5,project_id:'project-a',
-      analysis_revision:2,results_revision:3,candidates_csv:'名称,类型,纬度,经度\n仿真测试位置A,仿真测试位置,0,0'})
+      analysis_revision:2,results_revision:3,candidate_input_digest:sha(csv),candidates_csv:csv})
     assert.equal(calls[0].signal,true)
     assert.equal(view.state.result.warning.sample_id,5)
     assert.equal(view.state.loading,false)
@@ -125,12 +142,13 @@ test('点击排查可能来源只调用只读候选预览并按当前作用域�
 
 for(const field of ['workspace','project','analysis','results','warning']){
   test('迟到候选响应在'+field+'变化后丢弃且不显示旧清单',async()=>{
-    const pending=deferred(),lets=[]
-    const api={sourceCandidates:async(body,signal)=>pending.promise}
+    const pending=deferred();let seenBody=null
+    const api={sourceCandidates:async(body,signal)=>{seenBody=body;return pending.promise}}
     const s=store()
     const view=await mount(api,s,{selectedId:5,warnings:[{id:5},{id:6}]})
     try{
       const call=view.state.load()
+      await settle()
       assert.equal(view.state.loading,true)
       if(field==='workspace')s.workspaceRevision++
       if(field==='project')s.projectState.current={id:'project-b'}
@@ -139,7 +157,7 @@ for(const field of ['workspace','project','analysis','results','warning']){
       if(field==='warning')view.props.selectedId=6
       await settle()
       assert.equal(view.state.loading,false)
-      pending.resolve(preview())
+      pending.resolve(responseFor(seenBody||{sample_id:5}))
       await call;await settle()
       assert.equal(view.state.result,null)
       assert.equal(view.state.error,'')
@@ -149,9 +167,9 @@ for(const field of ['workspace','project','analysis','results','warning']){
 
 test('切换预警点或修改补充CSV后旧清单立即失效并要求重新排查',async()=>{
   let calls=0
-  const api={sourceCandidates:async body=>{calls++;return preview({
-    scope:{...preview().scope,warning:{sample_id:body.sample_id}},
-    warning:{...preview().warning,sample_id:body.sample_id}})}}
+  const api={sourceCandidates:async body=>{calls++;return {
+    ...responseFor(body),
+    warning:{...preview().warning,sample_id:body.sample_id}}}}
   const s=store()
   const view=await mount(api,s,{selectedId:5,warnings:[{id:5},{id:6}]})
   try{
@@ -168,6 +186,44 @@ test('切换预警点或修改补充CSV后旧清单立即失效并要求重新�
     assert.equal(view.state.result,null)
     assert.equal(view.state.stale,true)
     assert.equal(calls,2)
+  }finally{view.done()}
+})
+
+test('请求进行中编辑补充CSV立即中止并丢弃旧摘要响应，不显示旧结果',async()=>{
+  const pending=deferred();const calls=[]
+  const api={sourceCandidates:async body=>{calls.push(body);return pending.promise}}
+  const s=store()
+  const view=await mount(api,s,{selectedId:5,warnings:[{id:5}]})
+  try{
+    const csvA='名称,类型\n候选甲,用户标记'
+    const csvB='名称,类型\n候选乙,用户标记'
+    view.state.candidatesCsv=csvA
+    const call=view.state.load()
+    await waitFor(()=>calls.length===1)
+    assert.equal(calls[0].candidates_csv,csvA)
+    assert.equal(view.state.loading,true)
+    view.state.candidatesCsv=csvB
+    assert.equal(view.state.loading,false)
+    assert.equal(view.state.stale,true)
+    pending.resolve(responseFor(calls[0]))
+    await call;await settle()
+    assert.equal(view.state.result,null)
+    assert.equal(view.state.error,'')
+    assert.equal(view.state.stale,true)
+  }finally{view.done()}
+})
+
+test('响应CSV摘要不一致时丢弃候选清单',async()=>{
+  const api={sourceCandidates:async body=>{const base=preview();return {
+    ...base,scope:{...base.scope,warning:{sample_id:body.sample_id},
+      candidate_input_digest:sha('different csv')}}}}
+  const s=store()
+  const view=await mount(api,s,{selectedId:5,warnings:[{id:5}]})
+  try{
+    view.state.candidatesCsv='名称,类型\n候选甲,用户标记'
+    await view.state.load()
+    assert.equal(view.state.result,null)
+    assert.match(view.state.error,/补充输入不一致/)
   }finally{view.done()}
 })
 

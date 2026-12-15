@@ -157,6 +157,7 @@ export interface AnalysisResults {
 export interface SourceCandidatesRequest {
   sample_id: number; project_id: string | null
   analysis_revision: number; results_revision: number; candidates_csv?: string
+  candidate_input_digest?: string
 }
 export interface SourceCandidatesResponse {
   version: string; synthetic: boolean; synthetic_notice: string | null

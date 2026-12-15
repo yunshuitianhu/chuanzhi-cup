@@ -1,4 +1,13 @@
 /** 阶段A候选清单的客户端版本校验与展示辅助；不替代服务端校验。 */
+export async function candidateInputDigest(text = '') {
+  const value = typeof text === 'string' ? text : ''
+  const bytes = new TextEncoder().encode(value)
+  if (!globalThis.crypto?.subtle?.digest) {
+    throw new Error('当前环境不支持 SHA-256 摘要校验')
+  }
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 export function previewMatches(response, captured) {
   if (!response || typeof response !== 'object') return false
   const scope = response.scope, warning = response.warning
@@ -7,6 +16,8 @@ export function previewMatches(response, captured) {
     && scope.analysis_revision === captured.analysisRevision
     && scope.results_revision === captured.resultsRevision
     && typeof scope.data_version === 'string' && /^[0-9a-f]{64}$/.test(scope.data_version)
+    && typeof scope.candidate_input_digest === 'string' && /^[0-9a-f]{64}$/.test(scope.candidate_input_digest)
+    && scope.candidate_input_digest === captured.candidateInputDigest
     && warning.sample_id === captured.sampleId
 }
 export function isSyntheticStatus(status) {

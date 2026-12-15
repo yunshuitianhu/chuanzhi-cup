@@ -26,7 +26,12 @@ function onWarnings(list){
     selectedWarningId.value=null
 }
 function onSelectSample(sample){
-  if(!sample){selectedWarningId.value=null;nonWarningNotice.value='';return}
+  if(!sample){
+    if(selectedWarningId.value!==null&&!warningSamples.value.some(item=>item.id===selectedWarningId.value))
+      selectedWarningId.value=null
+    nonWarningNotice.value=''
+    return
+  }
   if(!sample.warning){
     selectedWarningId.value=null
     nonWarningNotice.value='该采样点不是当前筛查预警记录；请选择预警点，不会用任意采样点或热点数量代替预警。'
