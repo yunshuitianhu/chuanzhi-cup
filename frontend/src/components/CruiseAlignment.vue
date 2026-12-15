@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { numberText } from '../utils/mapInteraction'
@@ -7,8 +8,10 @@ import ScenarioResults from './ScenarioResults.vue'
 import AskContext from './AskContext.vue'
 
 const props = defineProps({ revision:{default:null}, modelBusy:Boolean })
+const route = useRoute()
 const emit = defineEmits(['updated'])
 const store = useSessionStore()
+const configDetails=ref(null), alignmentSection=ref(null)
 const audit=ref(null), result=ref(null), error=ref(''), busy=ref(false)
 const saving=ref(false), saveWaiting=ref(false)
 const timezone=ref('Asia/Shanghai'), origin=ref(''), path=ref(''), note=ref(''), confirmed=ref(false)
@@ -113,13 +116,23 @@ async function run() {
   }
   finally {if(token===generation){busy.value=false;saving.value=false;saveWaiting.value=false}}
 }
-onMounted(load)
+async function openAlignmentFromHash() {
+  if (route.hash !== '#river-alignment') return
+  await nextTick()
+  if (disposed) return
+  if (configDetails.value) configDetails.value.open = true
+  const target = alignmentSection.value || document.getElementById('river-alignment')
+  if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start' })
+  if (target && typeof target.focus === 'function') target.focus({ preventScroll: true })
+}
+onMounted(() => { load(); openAlignmentFromHash() })
+watch(() => route.hash, () => openAlignmentFromHash(), { flush: 'post' })
 watch([()=>store.workspaceRevision,()=>store.status.analysis_revision,()=>store.status.has_data,()=>props.revision],load)
 onBeforeUnmount(()=>{disposed=true;cancel()})
 </script>
 
 <template>
-  <section id="river-alignment" class="alignment">
+  <section id="river-alignment" ref="alignmentSection" class="alignment" tabindex="-1">
     <h3>⑤ 走航时空配准与情景对照</h3>
     <p>每条观测按自己的采样时间与空间位置读取模型浓度。返航会回到相同桩号，不把累计航程当作河道长度；不自动猜测水流方向或把整次走航当作同一时刻。</p>
     <button type="button" :disabled="locked" @click="load">重新核对当前轨迹</button>
@@ -131,7 +144,7 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
       <p v-for="warning in audit.warnings" :key="warning" class="warning">{{warning}}</p>
       <p>{{audit.notice}}</p>
     </div>
-    <details>
+    <details ref="configDetails">
       <summary>配置参考线与模拟时间原点</summary>
       <p>优先提供独立核实的河道中心线。也可从当前数据选取单向完整航段作为候选；所选方向须与模型上游→下游一致。坐标为WGS84的[纬度,经度]，不会按模型长度缩放。</p>
       <div class="fields">
@@ -192,7 +205,7 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
 <style scoped>
 .joint { margin:16px 0; padding:16px; border:1px solid var(--c-border); border-radius:10px; background:var(--c-surface); }
 .joint button:not(:disabled) { color:var(--c-accent); border-color:currentColor; }
-.alignment { margin-top:20px; padding:18px; background:var(--c-surface-2); border:1px solid var(--c-border); border-radius:9px; color:var(--c-sub); font-size: var(--font-label); line-height:1.8; }
+.alignment { margin-top:20px; scroll-margin-top:84px; padding:18px; background:var(--c-surface-2); border:1px solid var(--c-border); border-radius:9px; color:var(--c-sub); font-size: var(--font-label); line-height:1.8; }
 h3 { margin:0 0 10px; color:var(--c-ink); font-size: var(--font-body); }
 p { margin:8px 0; }
 .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; }

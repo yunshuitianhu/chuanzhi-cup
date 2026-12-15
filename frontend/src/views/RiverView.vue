@@ -21,6 +21,7 @@ import CruiseAlignment from '../components/CruiseAlignment.vue'
 import InverseExperiment from '../components/InverseExperiment.vue'
 import ContextSourceFocus from '../components/ContextSourceFocus.vue'
 import { GEOMETRY_KEYS, POLLUTION_KEYS, restoreRiverWorkspace } from '../utils/projectRestore'
+import { riverStepForHash } from '../utils/riverHash'
 
 const store = useSessionStore()
 const route = useRoute()
@@ -29,7 +30,7 @@ const modelSteps = [
   { id: 'river-hydrodynamics', state: 'hydro', title: '配置与水动力', description: '初始化断面，计算流场' },
   { id: 'river-pollution', state: 'pollution', title: '污染情景', description: '设定排放，查看扩散过程' },
 ]
-const activeStep = computed(() => modelSteps.find(step => route.hash === `#${step.id}`))
+const activeStep = computed(() => riverStepForHash(route.hash, modelSteps))
 const recommendedStart = computed(() => store.status.has_data ? 'init' : 'hydro')
 const stepDetail = ref(null)
 const stepMenu = ref(null)
@@ -73,6 +74,14 @@ const form = ref({
   wq_refinement: 4,
 })
 
+async function focusHashTarget() {
+  if (route.hash !== '#river-alignment') return
+  await nextTick()
+  if (disposed) return
+  const target = document.getElementById('river-alignment')
+  if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start' })
+}
+
 let hydrating = false
 let disposed = false
 let requestVersion = 0
@@ -95,6 +104,8 @@ async function refreshModelStatus() {
     toastErr(`模型结果已完成，但工作台状态同步失败：${e.message}。请刷新页面核对报告与版本。`)
   }
 }
+onMounted(() => { focusHashTarget() })
+watch(() => route.hash, () => focusHashTarget(), { flush: 'post' })
 onBeforeUnmount(() => { disposed = true })
 onMounted(async () => {
   const workspaceRevision = store.workspaceRevision

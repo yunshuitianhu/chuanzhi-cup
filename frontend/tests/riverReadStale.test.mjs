@@ -28,6 +28,7 @@ async function mount(component,api,store){
     `const state=globalThis.__riverReadMocks[${JSON.stringify(key)}];`+
     'export const api=state.api;'+
     'export const useSessionStore=()=>state.store;'+
+    'export const useRoute=()=>({hash:""});'+
     'export const numberText=value=>String(value);'+
     'export const playbackClock=()=>({start(){},stop(){}});'+
     'export const peakTrailFrame=()=>0;'+
