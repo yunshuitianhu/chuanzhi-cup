@@ -622,7 +622,7 @@ def _analyze_video_frames_structured(frames):
     for row in quality['rows']:
         if 'invalid_frame' in row['quality_flags']:continue
         features=row['features'] or {}
-        rows.append({'time_sec':row['time_sec'],'eligible':row['eligible'],
+        rows.append({'frame_id':row['id'],'time_sec':row['time_sec'],'eligible':row['eligible'],
             'laplacian_var':features.get('laplacian_var'),'mean_saturation':features.get('mean_saturation'),
             'mean_brightness':features.get('mean_brightness'),
             'turbidity_label':'未测量','color_label':'未判定' if not row['eligible'] else '暗色线索' if row['dark_color_cue'] else '未触发暗色线索',
@@ -694,6 +694,9 @@ def cross_validate_video_with_monitoring(state, time_offset_sec=0, time_window_s
         if len(window) == 0:
             continue
         matched.append({
+            'frame_id': int(vrow['frame_id']),
+            'aligned_at': str(vrow['frame_datetime']),
+            'nearest_s': float((window['datetime'] - vrow['frame_datetime']).abs().min().total_seconds()),
             'time_sec': vrow['time_sec'],
             'laplacian_var': vrow['laplacian_var'],
             'mean_saturation': vrow['mean_saturation'],
@@ -774,8 +777,23 @@ def cross_validate_video_with_monitoring(state, time_offset_sec=0, time_window_s
     total = len(match_df)
     agreement = round((both_black + both_clean) / total * 100, 1) if total > 0 else 0
 
+    # 保留原抽帧编号，跳过无效帧或人工排除帧后仍能回看。相邻窗口可能共享采样点。
+    events = []
+    for row in match_df.itertuples(index=False):
+        if not (row.video_is_black or row.sensor_is_black):
+            continue
+        events.append({
+            'frame': int(row.frame_id) + 1, 'seconds': float(row.time_sec),
+            'aligned': row.aligned_at, 'nearest': row.nearest_s, 'count': int(row.matched_records),
+            'kind': ('两者均触发' if row.video_is_black and row.sensor_is_black else
+                     '仅暗色线索' if row.video_is_black else '仅传感器预警'),
+            'ammonia': float(row.ammonia) if pd.notna(row.ammonia) else None,
+            'oxygen': float(row.do) if pd.notna(row.do) else None,
+        })
+
     result = json.dumps({
         "状态":"探索性线索对照",
+        "异常帧对照": events,
         "视频质量版本":VIDEO_VERSION,
         "时间对齐": alignment,
         "视频质量":vid_df.attrs['quality'],

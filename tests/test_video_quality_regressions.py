@@ -85,8 +85,24 @@ class VideoQualityCoreTests(unittest.TestCase):
         mismatch=json.loads(cross_validate_video_with_monitoring(s,1,30))
         self.assertEqual(mismatch['状态'],'未判定');self.assertIsNone(mismatch['黑臭判定一致性']['一致率_%'])
         self.assertEqual(mismatch['相关系数矩阵'],[])
+        self.assertNotIn('异常帧对照', mismatch)
         s.video_frames[0]['video_settings']['sync_confirmed']=False
         self.assertEqual(json.loads(cross_validate_video_with_monitoring(s))['状态'],'未判定')
+
+    def test_alignment_preserves_frame_numbers_zero_and_subsecond_gap(self):
+        frames = video()
+        frames[0]['video_settings'] = settings(time_offset_sec=.25, time_window_sec=2)
+        frames[0]['review'] = {'decision':'exclude','notes':'遮挡','reviewer':'测试'}
+        state = Session('video', df=monitoring(), video_frames=frames)
+        result = json.loads(cross_validate_video_with_monitoring(state, .25, 2))
+        events = {r['frame']: r for r in result['异常帧对照']}
+        self.assertNotIn(1, events)
+        self.assertEqual(events[2]['oxygen'], 0)
+        self.assertEqual(events[2]['nearest'], .25)
+        self.assertEqual(events[2]['count'], 1)
+        self.assertEqual(events[2]['seconds'], 5)
+        self.assertIn('00:00:05.250', events[2]['aligned'])
+        self.assertEqual(events[4]['ammonia'], 15)
 
     def test_per_frame_exclusion_and_roi_override_are_recomputed_not_trusted(self):
         frames=video();frames[1]['review']={'decision':'exclude','notes':'岸边遮挡','reviewer':'测试'}

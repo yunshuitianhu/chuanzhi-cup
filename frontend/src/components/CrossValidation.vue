@@ -8,6 +8,7 @@
 import { computed, ref, watch } from 'vue'
 import { useSessionStore } from '../stores/session'
 import EChart from './EChart.vue'
+import FrameEvents from './FrameEvents.vue'
 import VideoQuality from './VideoQuality.vue'
 import { toastErr, toastOk } from '../composables/useToast'
 
@@ -159,6 +160,7 @@ watch([() => rawResult.value?.['时间对齐']?.['时间偏移秒'], () => rawRe
       <p v-if="agreement['解读']" class="interp">{{ agreement['解读'] }}</p>
       <p class="interp">{{ agreement['指标口径'] || '以传感器阈值筛查为参照，未经过人工真值复核，不能解释为现场准确率。' }}</p>
 
+      <FrameEvents v-if="result['异常帧对照']?.length" :events="result['异常帧对照']" />
       <EChart v-if="heatOption.series" :option="heatOption" :height="300" />
       <p v-if="result['相关性说明']" class="interp">{{ result['相关性说明'] }}</p>
       <details v-if="result['相关性限制']?.length" class="findings"><summary>部分相关系数未计算（{{result['相关性限制'].length}} 项）</summary>
