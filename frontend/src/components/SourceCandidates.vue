@@ -5,6 +5,7 @@ import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
 import {candidateInputDigest,candidateStatusLabels,isSyntheticStatus,previewMatches} from '../utils/sourceCandidates'
 import SourceComparison from './SourceComparison.vue'
+import AskContext from './AskContext.vue'
 const props=defineProps({
   selectedId:{default:null},
   warnings:{type:Array,default:()=>[]},
@@ -129,6 +130,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
     <p v-if="stale" role="status" class="stale">预警点或项目/数据版本已变化，原候选清单已失效，请重新点击「排查可能来源」。</p>
     <p class="guide-hint">缺少参考线、流向或时间原点时，可按补资料动作定位字段；也可结合顶部「操作指引」核对导入、筛查与河道配置步骤。</p>
     <template v-if="result">
+      <AskContext v-if="result.scope?.warning && result.scope?.candidate_input_digest" :selector="{kind:'source_review',stage:'candidates',sample_id:result.scope.warning.sample_id,candidate_input_digest:result.scope.candidate_input_digest}" :disabled="loading" label="带入 AI 复核" />
       <div class="result-head">
         <p><strong>{{result.warning.label}}</strong> · {{result.warning.time || '时间未提供'}} · {{result.warning.grade || '预警'}} · 原始综合指数 {{fmt(result.warning.nemerow_raw)}}</p>
         <p v-if="result.warning.coord">WGS84 {{coords(result.warning.coord)}} · 氨氮 {{fmt(result.warning.values.ammonia_nitrogen)}} mg/L · 溶解氧 {{fmt(result.warning.values.dissolved_oxygen)}} mg/L</p>

@@ -3,6 +3,7 @@ import {computed,onBeforeUnmount,ref,toRaw,watch} from 'vue'
 import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
 import {comparisonRefCurrent,sourceRetestMatches,uuidText} from '../utils/sourceRetest'
+import AskContext from './AskContext.vue'
 
 const store=useSessionStore()
 const FALLBACK_ADVICE_BOUNDARY='基于当前模型与对照结果的复测建议，不是监测规范要求、不是法定或执法依据。'
@@ -251,6 +252,7 @@ onBeforeUnmount(()=>{
     <p v-if="savedMessage" role="status" class="saved">{{savedMessage}}</p>
     <template v-if="result">
       <p class="boundary">{{result.advice_boundary}}</p>
+      <AskContext :selector="{kind:'source_review',stage:'retest',preview_id:result.preview_id}" :disabled="loading||saving||!refCurrent" label="带入 AI 复核复测草稿" />
       <p class="hint">对照结果：{{result.comparison_summary.status}} / {{result.comparison_summary.outcome}} · {{result.comparison_summary.verdict}}</p>
       <p class="hint">固定观测 n={{result.comparison_summary.matched}} · 集合摘要 <code>{{result.comparison_summary.matched_set_digest}}</code> · 容限 {{result.comparison_summary.tolerance_mgL}} mg/L（{{result.comparison_summary.tolerance_basis}}） · 预览ID {{result.preview_id}}</p>
       <section class="hypotheses" aria-label="保留假设">

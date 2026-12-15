@@ -215,7 +215,7 @@ test('an added referenced task refreshes the investigation list without overwrit
   globalThis.__q17BoardStore=store
   globalThis.__q17BoardApi={investigations:async()=>structuredClone(result)}
   const fixture='data:text/javascript,'+encodeURIComponent(
-    'export const api=globalThis.__q17BoardApi;export const useSessionStore=()=>globalThis.__q17BoardStore')
+    'export const api=globalThis.__q17BoardApi;export const useSessionStore=()=>globalThis.__q17BoardStore;export default {name:"AskContextStub",render:()=>null}')
   const code=compiler.compileScript(descriptor,{id:'q17-board-setup'}).content
     .replace(/from ['"]([^'"]+)['"]/g,(_m,dependency)=>'from '+JSON.stringify(dependency==='vue'?vueURL:fixture))
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
@@ -448,4 +448,88 @@ test('未配置模型Key时保留问题并提示离线能力，不发送请求',
     assert.match(v.state.aiNotice,/未配置 DeepSeek Key/)
     assert.match(v.state.aiNotice,/示例|基础筛查/)
   }finally{v.close()}
+})
+
+function sourceReviewContext(){
+  return {...selectedContext('source_review'),title:'只读来源复核 · 阶段B同批对照',
+    summary:'仿真/合成示例；保留含零负荷；绝对拟合未独立评估。',
+    selection:{stage:'comparison',comparison_id:'f'.repeat(32),snapshot_digest:'d'.repeat(64)},
+    source_url:'/simple?context_id='+'e'.repeat(32)+'#source-comparison'}
+}
+
+test('只读来源复核卡禁用自动分析，显式发送才请求模型且成功才清卡',async()=>{
+  const v=await mount()
+  try{
+    const card=sourceReviewContext()
+    v.store.questionContext=card
+    v.state.input='我编辑中的复核问题'
+    assert.equal(v.state.autoBlockedByScenario,true)
+    await v.state.autoAnalyze()
+    assert.equal(v.calls.length,0)
+    assert.match(v.state.aiNotice,/只读来源复核/)
+    assert.match(v.state.aiNotice,/移除/)
+    assert.equal(v.store.questionContext.id,card.id)
+    await v.state.submit('请开始自动分析。',true)
+    assert.equal(v.calls.length,0)
+    assert.equal(v.store.questionContext.id,card.id)
+    assert.equal(v.state.input,'我编辑中的复核问题')
+    // Explicit user send submits the prepared context; success clears only the context card.
+    await v.state.send()
+    assert.equal(v.calls.length,1)
+    assert.equal(v.calls[0].auto,false)
+    assert.equal(v.calls[0].context_id,card.id)
+    assert.equal(v.store.questionContext,null)
+  }finally{v.close()}
+})
+
+test('只读来源复核失败或取消保留来源卡与原问题，不伪造回答',async()=>{
+  for(const scenario of ['error','cancelled']){
+    const v=await mount()
+    try{
+      const card=sourceReviewContext()
+      v.store.questionContext=card
+      v.state.input='失败或取消都要保留的复核问题'
+      let count=0
+      globalThis.fetch=async(_url,options)=>{
+        count++
+        assert.equal(JSON.parse(options.body).context_id,card.id)
+        return {ok:true,body:[scenario==='error'?['error',{message:'受控模型失败'}]:['done',{status:'cancelled'}]],headers:{get:()=> 'run-test'}}
+      }
+      await v.state.send()
+      assert.equal(count,1)
+      assert.equal(v.store.questionContext.id,card.id)
+      assert.equal(v.state.input,'失败或取消都要保留的复核问题')
+      assert.equal(v.store.chatMessages.at(-1).role,'error')
+    }finally{v.close()}
+  }
+})
+
+test('只读来源复核卡过期409撤掉卡片但保留问题，未配置Key不发送且保留卡片与草稿',async()=>{
+  const v=await mount()
+  try{
+    const card=sourceReviewContext()
+    v.store.questionContext=card
+    v.state.input='不要丢掉我的复核问题'
+    let count=0
+    globalThis.fetch=async()=>{count++;return {ok:false,status:409,json:async()=>({detail:'复核证据快照已过期'})}}
+    await v.state.send()
+    assert.equal(count,1)
+    assert.equal(v.state.input,'不要丢掉我的复核问题')
+    assert.equal(v.store.questionContext,null)
+    assert.match(v.store.questionContextNotice,/重新选择/)
+  }finally{v.close()}
+  const w=await mount()
+  try{
+    const card=sourceReviewContext()
+    w.store.questionContext=card
+    w.store.config.keys={deepseek:false}
+    w.state.input='无Key时保留的问题与卡片'
+    let count=0
+    globalThis.fetch=async()=>{count++;return {ok:true,body:[],headers:{get:()=>null}}}
+    await w.state.send()
+    assert.equal(count,0)
+    assert.match(w.state.aiNotice,/未配置 DeepSeek Key/)
+    assert.equal(w.store.questionContext.id,card.id)
+    assert.equal(w.state.input,'无Key时保留的问题与卡片')
+  }finally{w.close()}
 })

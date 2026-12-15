@@ -27,7 +27,10 @@ async function load(){
     card.value=value;emit('focus',value)
     await nextTick()
     if(ticket!==request||!current())return
-    const anchor={sample:'trace-map',time_range:'time-series',video_frame:'video-quality',rag_excerpt:'rag-search',image_asset:'image-asset',scenario:'river-pollution'}[value.kind]
+    const sourceReviewAnchors={candidates:'source-candidates',comparison:'source-comparison',retest:'source-retest'}
+    const anchor=value.kind==='source_review'
+      ? (sourceReviewAnchors[value.selection?.stage]||'source-retest')
+      : {sample:'trace-map',time_range:'time-series',video_frame:'video-quality',rag_excerpt:'rag-search',image_asset:'image-asset',scenario:'river-pollution'}[value.kind]
     if(anchor)document.getElementById(anchor)?.scrollIntoView({block:'start'})
   }catch(e){if(ticket===request&&current())error.value=e.message||'无法核对引用，旧来源不会套用到当前数据。'}
   finally{if(ticket===request)busy.value=false}

@@ -10,7 +10,7 @@ const store=useSessionStore()
 const valid=computed(()=>isQuestionContext(props.context))
 const location=computed(()=>questionContextLocation(props.context))
 const current=computed(()=>valid.value && questionContextMatches(props.context,store))
-const names={text_quote:'文字引用',sample:'采样点',time_range:'时间范围',video_frame:'视频帧',rag_excerpt:'资料片段',image_asset:'图片附件',scenario:'情景对照'}
+const names={text_quote:'文字引用',sample:'采样点',time_range:'时间范围',video_frame:'视频帧',rag_excerpt:'资料片段',image_asset:'图片附件',scenario:'情景对照',source_review:'只读来源复核'}
 const thumb=ref(''),thumbError=ref(false)
 let request=0,objectUrl=''
 const imageSource=computed(()=>{
@@ -52,7 +52,8 @@ onBeforeUnmount(()=>{request++;release()})
       <p v-if="!compact">{{context.summary}}</p>
       <div class="meta"><span>{{current?(context.selection.source?.kind==='page'?'版本匹配 · 页面选文未经原文核验':'版本匹配，发送时仍会由服务端核对'):'历史来源，不能直接作为当前数据'}}</span><RouterLink v-if="location" :to="location">核对来源</RouterLink></div>
       <blockquote v-if="context.kind==='text_quote' && context.excerpt && !compact" class="selected-quote">{{context.excerpt}}</blockquote>
-      <details v-if="context.kind!=='text_quote' && context.excerpt && !compact"><summary>所选原文片段</summary><pre>{{context.excerpt}}</pre></details>
+      <details v-if="context.kind==='source_review' && context.excerpt && !compact" open><summary>复核证据、缺口与下一步</summary><pre>{{context.excerpt}}</pre></details>
+      <details v-else-if="context.kind!=='text_quote' && context.excerpt && !compact"><summary>所选原文片段</summary><pre>{{context.excerpt}}</pre></details>
       <details v-if="!compact && context.notice" class="context-notice"><summary>使用边界</summary><p class="notice">{{context.notice}}</p></details>
     </template>
     <p v-else>该上下文元数据无法核对，请重新选择来源。</p>

@@ -6,6 +6,7 @@ import {useSessionStore} from '../stores/session'
 import {candidateEligibility,comparisonMatches} from '../utils/sourceComparison'
 import {isSyntheticStatus} from '../utils/sourceCandidates'
 import ScenarioResults from './ScenarioResults.vue'
+import AskContext from './AskContext.vue'
 
 const props=defineProps({
   preview:{type:Object,required:true},
@@ -193,8 +194,9 @@ watch(()=>form.referencePathText,(next,prev)=>{
     }
   }
 },{flush:'sync'})
-watch(()=>[store.workspaceRevision,store.projectState.current?.id,store.status.analysis_revision,
-  store.status.results_revision],()=>invalidate(true))
+const scopeKey=computed(()=>JSON.stringify([store.workspaceRevision,store.projectState.current?.id??null,
+  store.status.analysis_revision??0,store.status.results_revision??0]))
+watch(scopeKey,(next,prev)=>{if(prev===undefined||next===prev)return;invalidate(true)})
 function currentCsv(){return (props.candidatesCsv||'').trim()}
 function selectedPayload(){
   return candidateRows.value.filter(row=>row.selected).map(row=>{
@@ -475,6 +477,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <p class="conclusion" role="status"><strong>{{result.conclusion}}</strong></p>
         <p class="hint">服务端判定：{{result.verdict}}</p>
         <p><button type="button" class="mini goto-retest" @click="store.requestSimpleStep(3)">到第4步编辑复测草稿 →</button></p>
+        <AskContext :selector="{kind:'source_review',stage:'comparison',comparison_id:result.comparison_id}" :disabled="submitting" label="带入 AI 复核" />
         <p v-if="result.precondition" class="warning">{{result.precondition.notice}}（{{result.precondition.message}}）</p>
         <p class="hint">基线：{{result.tolerance?.baseline_definition}}</p>
         <p class="hint">容限：{{result.tolerance?.mgL}} mg/L（{{result.tolerance?.basis}}）· 绝对拟合质量：{{result.tolerance?.absolute_fit_quality?.notice}}</p>

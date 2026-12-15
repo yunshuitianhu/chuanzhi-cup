@@ -1,7 +1,7 @@
 import {textQuestionState,quoteKey,matchesTextQuote,MAX_QUOTE} from '../utils/textQuestions'
 import { defineStore } from 'pinia'
 import { api, ApiError, errorMessage } from '../api/client'
-import { isQuestionContext, questionContextMatches, contextQuestion } from '../utils/questionContext'
+import { isQuestionContext, questionContextMatches, contextQuestion, sourceReviewQuestion } from '../utils/questionContext'
 
 /**
  * 会话状态 store（Pinia）。
@@ -185,7 +185,11 @@ export const useSessionStore = defineStore('session', {
           if(!current())return null
           if(!isQuestionContext(card)||!questionContextMatches(card,this))throw new Error('选择的来源格式或版本不匹配，请重新选择。')
           this.questionContext=card
-          if(!this.chatDraft.trim())this.chatDraft=contextQuestion(card.kind)
+          if(!this.chatDraft.trim())this.chatDraft=card.kind==='source_review'
+            ? sourceReviewQuestion(/** @type {Record<string,any>} */(card.selection).stage)
+            : contextQuestion(card.kind)
+          if(card.kind==='source_review')
+            this.questionContextNotice='已准备只读来源复核卡片；请核对后由你显式点击“确认发送复核问题”，不会自动发送、重新计算或保存。'
           return card
         } catch(error) {
           if(!current())return null
@@ -226,6 +230,8 @@ export const useSessionStore = defineStore('session', {
         const q=this.textQuestions
         if(!q.threads.some(t=>t.id===thread.id))q.threads.push(thread)
         q.active=thread.id;q.pendingSide=null;q.open=true;q.error='';q.notice=''
+        if(thread.quote?.kind==='source_review'&&!q.drafts[thread.id])
+          q.drafts[thread.id]=sourceReviewQuestion(thread.quote?.selection?.stage)
         return thread
       })
     },

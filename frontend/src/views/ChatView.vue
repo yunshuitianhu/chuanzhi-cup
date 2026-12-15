@@ -45,7 +45,7 @@ const route = useRoute()
 const input = computed({get:()=>store.chatDraft||'',set:value=>{store.chatDraft=value}})
 const canAsk = computed(()=>store.ready && !store.loading && !store.switchingProject)
 const { chatRunning: running, chatMessages: messages } = storeToRefs(store)
-const analysisExpanded = ref(false)
+const analysisExpanded = ref(store.questionContext?.kind === 'source_review')
 const visionStatus = ref('')
 const aiNotice = ref('')
 const attachmentBusy = ref(false)
@@ -55,7 +55,13 @@ const fileInput = ref(null)
 const composerEl = ref(null)
 const canAttach = computed(()=>!running.value && !store.loading && store.ready && !store.switchingProject)
 const selectedKind = computed(()=>store.questionContext?.kind || (store.textQuestions?.pendingMain ? 'text_quote' : ''))
-const autoBlockedByScenario = computed(()=>store.questionContext?.kind==='scenario')
+const autoBlockedByScenario = computed(()=>['scenario','source_review'].includes(store.questionContext?.kind))
+const autoBlockedMessage = computed(()=>store.questionContext?.kind==='source_review'
+  ? '已选择只读来源复核：请直接提问复核，或先移除复核卡再运行自动分析；自动分析不会丢弃当前复核卡。'
+  : '已选择情景对照：请直接提问复核，或先移除情景卡再运行自动分析；自动分析不会丢弃当前情景卡。')
+const autoBlockedTitle = computed(()=>store.questionContext?.kind==='source_review'
+  ? '已选择只读来源复核，请直接提问复核或先移除复核卡'
+  : '已选择情景对照，请直接提问复核或先移除情景卡')
 const aiConfigured = computed(()=>!store.config?.keys || store.config.keys.deepseek!==false)
 function ensureAi(){
   if(aiConfigured.value){aiNotice.value='';return true}
@@ -66,7 +72,7 @@ async function recheckConfig(){
   try{await store.refreshConfig();if(aiConfigured.value)aiNotice.value=''}
   catch(e){toastErr(`配置检查失败：${e.message}`)}
 }
-const contextLabels={image_asset:'图片',video_frame:'视频帧',text_quote:'文字',sample:'采样点',time_range:'时间范围',rag_excerpt:'资料片段',scenario:'情景对照'}
+const contextLabels={image_asset:'图片',video_frame:'视频帧',text_quote:'文字',sample:'采样点',time_range:'时间范围',rag_excerpt:'资料片段',scenario:'情景对照',source_review:'只读来源复核'}
 const collapsedContext = computed(()=>{
   if(store.questionContext)return {kind:store.questionContext.kind,title:store.questionContext.title,label:contextLabels[store.questionContext.kind]||'来源'}
   const pending=store.textQuestions?.pendingMain
@@ -207,7 +213,7 @@ async function toggleAnalysis(){
 
 async function autoAnalyze() {
   if(autoBlockedByScenario.value){
-    aiNotice.value='已选择情景对照：请直接提问复核，或先移除情景卡再运行自动分析；自动分析不会丢弃当前情景卡。'
+    aiNotice.value=autoBlockedMessage.value
     return
   }
   if(!ensureAi())return
@@ -278,7 +284,10 @@ watch(()=>store.workspaceRevision,()=>{
   failedAttachment.value=null
 })
 watch(input,()=>nextTick(autosize))
-watch(()=>store.questionContext?.id,id=>{if(!id&&!running.value)visionStatus.value=''})
+watch(()=>store.questionContext?.id,id=>{
+  if(!id&&!running.value)visionStatus.value=''
+  if(id&&store.questionContext?.kind==='source_review')analysisExpanded.value=true
+})
 
 async function retryLast() {
   if(lastRequest.value && !lastRequest.value.auto && lastRequest.value.context_id!==(store.questionContext?.id??null)) {
@@ -296,7 +305,7 @@ async function submit(text,auto) {
   const token=crypto.randomUUID()
   if(auto && store.questionContext){
     aiNotice.value=autoBlockedByScenario.value
-      ? '已选择情景对照：请直接提问复核，或先移除情景卡再运行自动分析；自动分析不会丢弃当前情景卡。'
+      ? autoBlockedMessage.value
       : '已选择来源上下文：请直接提问，或先移除卡片再运行自动分析。'
     return
   }
@@ -371,6 +380,7 @@ async function submit(text,auto) {
           lastRequest.value=null
         } else {
           incomplete()
+          if(!auto&&store.questionContext?.kind==='source_review'&&!input.value.trim())input.value=text
           messages.value.push({role:'error',uiRequest:token,content:payload.status==='cancelled'
             ? '本轮已停止。已完成的部分分析可保留；重新分析会从当前数据重新取证。'
             : '本轮未完整完成，请查看失败或缺失步骤后重新分析。'})
@@ -378,6 +388,7 @@ async function submit(text,auto) {
       } else if(event==='error') {
         if(visionStatus.value==='准备图片')visionStatus.value='图片发送状态未知'
         incomplete()
+        if(!auto&&store.questionContext?.kind==='source_review'&&!input.value.trim())input.value=text
         messages.value.push({role:'error',content:payload.message || '本轮执行失败',uiRequest:token})
       }
       scrollDown()
@@ -408,8 +419,8 @@ async function submit(text,auto) {
     <template #actions>
       <button v-if="compact" type="button" class="info-toggle" :aria-pressed="readingFullscreen" @click="toggleReading">{{readingFullscreen?'退出全屏':'全屏阅读'}}</button>
       <button type="button" class="info-toggle" :aria-expanded="analysisExpanded" aria-controls="chat-analysis-info" @click="toggleAnalysis">{{ analysisExpanded ? '收起分析信息' : '分析信息' }}</button>
-      <button v-if="store.questionContext && ['video_frame','image_asset','text_quote'].includes(store.questionContext.kind)" type="button" class="info-toggle side-ask" :disabled="running || store.loading" @click="openSide">侧边追问</button>
-      <button v-if="!compact" class="primary" :disabled="!store.canAnalyze || !store.ready || store.loading || running || autoBlockedByScenario" :title="autoBlockedByScenario ? '已选择情景对照，请直接提问复核或先移除情景卡' : ''" :aria-busy="running" @click="autoAnalyze">
+      <button v-if="store.questionContext && ['video_frame','image_asset','text_quote','source_review'].includes(store.questionContext.kind)" type="button" class="info-toggle side-ask" :disabled="running || store.loading" @click="openSide">侧边追问</button>
+      <button v-if="!compact" class="primary" :disabled="!store.canAnalyze || !store.ready || store.loading || running || autoBlockedByScenario" :title="autoBlockedByScenario ? autoBlockedTitle : ''" :aria-busy="running" @click="autoAnalyze">
         <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m10 2 1.8 5.7L18 10l-6.2 2.3L10 18l-1.8-5.7L2 10l6.2-2.3Z" /></svg>
         {{ store.sideRunning ? '侧边问答进行中…' : running ? '分析中…' : '开始自动分析' }}
       </button>
@@ -462,7 +473,7 @@ async function submit(text,auto) {
     <p v-if="aiNotice" class="tip warning" role="alert">{{aiNotice}} <button type="button" class="retry" @click="recheckConfig">刷新配置状态</button></p>
     <form class="composer" @submit.prevent="send">
       <textarea ref="composerEl" aria-label="向水质分析助手提问" v-model="input" rows="2" :disabled="!canAsk || !store.ready || store.loading || running"
-        :placeholder="selectedKind==='image_asset' ? '说说你想从这张图片了解什么…' : '描述你想了解的异常、指标或证据…'" @keydown="composerKey" @input="autosize" @paste="onPaste"></textarea>
+        :placeholder="selectedKind==='source_review' ? '核对当前只读复核卡片后，输入或修改复核问题；点击确认发送才会请求模型…' : selectedKind==='image_asset' ? '说说你想从这张图片了解什么…' : '描述你想了解的异常、指标或证据…'" @keydown="composerKey" @input="autosize" @paste="onPaste"></textarea>
       <div class="composer-actions">
         <div class="composer-tools">
           <button type="button" class="attach" :disabled="!canAttach" :title="canAttach ? '添加或粘贴一张截图' : '当前任务结束后可添加图片'" @click="pickImage">图片</button>
@@ -472,7 +483,7 @@ async function submit(text,auto) {
           <span class="keyboard-hint">Enter 发送 · Shift+Enter 换行 · 可粘贴截图</span>
         </div>
         <span v-if="attachmentError" class="attach-error" role="alert">{{attachmentError}}</span>
-        <button type="submit" :disabled="!input.trim() || running || !store.ready || store.loading || !canAsk">发送 <span aria-hidden="true">↑</span></button>
+        <button type="submit" :disabled="!input.trim() || running || !store.ready || store.loading || !canAsk">{{selectedKind==='source_review'?'确认发送复核问题':'发送'}} <span aria-hidden="true">↑</span></button>
       </div>
     </form>
   </Panel>

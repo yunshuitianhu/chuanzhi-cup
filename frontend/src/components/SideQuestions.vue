@@ -151,7 +151,7 @@ function composerKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCo
   <Teleport to="body">
     <button v-if="q.open&&modal" class="side-shade" aria-label="关闭侧边问答" tabindex="-1" @click="close"></button>
     <aside v-show="q.open" ref="panel" class="side-questions" :role="modal?'dialog':'complementary'" :aria-modal="modal?'true':undefined" aria-label="文字解释侧边问答" @keydown="keys">
-      <header><div><h2>围绕文字或图片提问</h2><p>独立解释线程 · 不改写主报告</p></div><button type="button" @click="close">收起</button></header>
+      <header><div><h2>围绕证据、文字或图片提问</h2><p>独立解释线程 · 不改写主报告</p></div><button type="button" @click="close">收起</button></header>
       <label class="threads">历史解释线程<select v-model="q.active" :disabled="sending"><option value="">当前新引用</option><option v-for="t in q.threads" :key="t.id" :value="t.id">{{t.quote.title}} · {{t.messages.length}}条{{t.historical?' · 历史版本':''}}</option></select></label>
       <div ref="scroller" class="side-history" tabindex="0" aria-label="侧边解释消息">
         <QuestionContextCard v-if="active" :context="active.quote" />
@@ -167,9 +167,10 @@ function composerKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCo
       <p v-if="q.error" class="failure" role="alert">{{q.error}}</p><p v-if="visionNote" class="tip" role="status">{{visionNote}}</p><p v-if="visibleNotice" class="tip" role="status">{{visibleNotice}}</p>
       <details v-if="failedQuestion" class="tip"><summary>查看未完成问题（{{failedQuestion.title}}）</summary><p style="white-space:pre-wrap;max-height:120px;overflow:auto">{{failedQuestion.text}}</p></details>
       <p v-if="sideUploadError" class="failure" role="alert">{{sideUploadError}}</p>
+      <p v-if="active?.quote?.kind==='source_review'&&!store.keysReady" class="tip" role="status">未配置模型 Key：可保留只读复核卡片与问题草稿；离线候选、同批对照与复测草稿仍可查看/编辑，配置后再发送。</p>
       <p v-if="store.chatRunning&&!q.streaming&&!store.sideRunning" class="tip">主任务执行中，可以整理引用和问题；结束后再发送。</p>
-      <div class="side-actions"><button v-if="active" type="button" :disabled="sending" @click="transfer">将引用添加到主对话</button><button v-if="store.sideRunning" type="button" :disabled="!q.run?.run_id||!q.run?.busy" @click="stop">停止解释</button><button type="button" @click="store.loadSideThreads()">核对状态</button></div>
-      <form @submit.prevent="send"><textarea v-model="draft" aria-label="围绕引用文字或图片提问" rows="3" maxlength="10000" placeholder="这句话或这张图具体是什么意思？依据或适用条件是什么？" :disabled="!store.ready||store.switchingProject" @keydown="composerKey" @paste="onSidePaste"></textarea>
+      <div class="side-actions"><button v-if="active&&active.quote?.kind!=='source_review'" type="button" :disabled="sending" @click="transfer">将引用添加到主对话</button><button v-if="store.sideRunning" type="button" :disabled="!q.run?.run_id||!q.run?.busy" @click="stop">停止解释</button><button type="button" @click="store.loadSideThreads()">核对状态</button></div>
+      <form @submit.prevent="send"><textarea v-model="draft" aria-label="围绕引用文字或图片提问" rows="3" maxlength="10000" :placeholder="active?.quote?.kind==='source_review'?'核对当前只读复核卡片后，输入或修改问题；点击确认发送才会请求模型。':'这句话或这张图具体是什么意思？依据或适用条件是什么？'" :disabled="!store.ready||store.switchingProject" @keydown="composerKey" @paste="onSidePaste"></textarea>
         <div class="send-row">
           <div class="side-tools">
             <button type="button" class="side-attach" :disabled="!canAttachSide" :title="canAttachSide?'添加或粘贴一张截图':'当前任务结束后可添加图片'" @click="pickSideImage">图片</button>
@@ -178,7 +179,7 @@ function composerKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCo
             <button v-else-if="failedSideFile" type="button" class="side-attach" @click="retrySideAttachment">重试读取图片</button>
             <span>Enter发送 · Shift+Enter换行</span>
           </div>
-          <button type="submit" :disabled="!draft.trim()||sending||store.chatRunning||store.loading||(!active&&!q.pendingSide)||active?.historical">{{sending?'解释中…':'发送问题'}}</button>
+          <button type="submit" :disabled="!draft.trim()||sending||store.chatRunning||store.loading||(!active&&!q.pendingSide)||active?.historical">{{sending?'解释中…':active?.quote?.kind==='source_review'?'确认发送给 AI 复核':'发送问题'}}</button>
         </div>
       </form>
     </aside>

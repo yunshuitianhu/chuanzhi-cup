@@ -1,10 +1,12 @@
 <script setup>
-import {ref,toRaw,watch,onMounted,onBeforeUnmount} from 'vue'
+import {ref,computed,toRaw,watch,onMounted,onBeforeUnmount} from 'vue'
 import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
+import AskContext from './AskContext.vue'
 
 const store=useSessionStore()
 const board=ref(null),selected=ref(''),draft=ref(null),dirty=ref(false),reviewAck=ref(false)
+const selectedItem=computed(()=>board.value?.items.find(item=>item.id===selected.value)||null)
 const loading=ref(false),saving=ref(false),error=ref(''),message=ref('')
 let version=0,baseScope='',baseRevision=0
 const labels={open:'待排查',planned:'已安排复测',sampled:'已记录复测',reviewed:'已检查记录',closed:'已结束本轮排查',needs_recheck:'依据已变化，需重新复核'}
@@ -70,6 +72,10 @@ onBeforeUnmount(()=>{version++})
     <p v-if="store.chatRunning">分析执行中，结束后可更新排查任务。</p>
     <p v-if="error" role="alert" class="error">{{error}}</p>
     <p v-if="message" role="status" class="notice">{{message}}</p>
+    <div v-if="selectedItem?.origin?.retest_evidence" class="retest-ai-review">
+      <p class="scope">只读复核当前已确认复测任务的服务端来源快照；不会保存、覆盖本地草稿或修改任务。</p>
+      <AskContext :selector="{kind:'source_review',stage:'retest',task_id:selectedItem.id}" :disabled="saving||!board" label="带入 AI 复核复测任务" />
+    </div>
     <div class="actions">
       <button :disabled="loading || saving || !board || store.chatRunning" @click="selectItem('')">新建排查任务</button>
       <button :disabled="loading || saving || store.chatRunning" @click="load">刷新任务</button>
