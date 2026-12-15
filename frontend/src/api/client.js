@@ -315,6 +315,14 @@ export const api = {
   /** @param {import('../types/contracts').SourceComparisonRequest} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] @returns {Promise<import('../types/contracts').SourceComparisonResponse>} */
   sourceComparison: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/trace/source-comparison', { method:'POST', body, signal }), signal, onWaiting),
+  /** 阶段C只读预览/反证分析：排队等待读取，不自动重试、不保存、无AI/联网。 */
+  /** @param {import('../types/contracts').SourceRetestRequest} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] @returns {Promise<import('../types/contracts').SourceRetestResponse>} */
+  sourceRetest: (body, signal, onWaiting) => coordinatedWrite(
+    () => request('/trace/source-retest', { method:'POST', body, signal }), signal, onWaiting),
+  /** 阶段C显式确认：新建排查任务（不覆盖原草稿），不自动重试写请求。 */
+  /** @param {import('../types/contracts').SourceRetestConfirmRequest} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] @returns {Promise<import('../types/contracts').JsonObject>} */
+  confirmSourceRetest: (body, signal, onWaiting) => coordinatedWrite(
+    () => request('/trace/source-retest/confirm', { method:'POST', body, signal }), signal, onWaiting),
 
   // ---- RAG ----
   ragStatus: () => request('/rag/status'),

@@ -59,6 +59,17 @@ function store(extra={}){
     ready:true,loading:false,chatRunning:false,switchingProject:false,workspaceRevision:1,
     projectState:{current:{id:'project-a'}},
     status:{analysis_revision:2,results_revision:3,data_identity:{kind:'synthetic'}},
+    sourceComparison:null,simpleStepRequest:0,simpleStepTarget:0,
+    rememberSourceComparison(result){
+      this.sourceComparison={comparison_id:result.comparison_id,workspace:this.workspaceRevision,
+        projectId:this.projectState.current?.id??null,analysis_revision:this.status.analysis_revision??0,
+        results_revision:this.status.results_revision??0,data_version:result.scope?.data_version,
+        input_fingerprint:result.scope?.input_fingerprint,synthetic:result.synthetic===true}
+    },
+    clearSourceComparison(comparisonId){
+      if(!comparisonId||this.sourceComparison?.comparison_id===comparisonId)this.sourceComparison=null
+    },
+    requestSimpleStep(step){this.simpleStepTarget=step;this.simpleStepRequest++},
     ...extra,
   })
 }
@@ -239,18 +250,42 @@ test('确认后按服务端快照提交一次并可编辑参数/反转流向',as
     assert.equal(body.confirmed,true)
     assert.ok(view.state.result)
     assert.equal(view.state.error,'')
+    assert.equal(s.sourceComparison?.comparison_id,'c'.repeat(32))
     // Change an input after result: old result immediately invalid.
     view.state.form.toleranceMgL='0.1'
     await settle()
     assert.equal(view.state.result,null)
     assert.equal(view.state.stale,true)
     assert.equal(view.state.form.confirmed,false)
+    assert.equal(s.sourceComparison,null)
     // Reverse flow editing reverses reference path.
     const before=JSON.parse(view.state.form.referencePathText)
     await view.state.reverseReference()
     const after=JSON.parse(view.state.form.referencePathText)
     assert.deepEqual(after,[...before].reverse())
   }finally{view.done()}
+})
+
+test('重挂载后修改表单输入会清空已保存的阶段C对照引用，避免沿用旧对照',async()=>{
+  let calls=0
+  const api={sourceComparison:async body=>{calls++;return responseFor(body)}}
+  const s=store()
+  const first=await mount(api,s)
+  try{
+    selectAndFill(first,{candidates:[['synthetic-a-test-position','120']]})
+    await first.state.run();await settle()
+    assert.ok(first.state.result)
+    assert.ok(s.sourceComparison)
+  }finally{first.done()}
+  assert.ok(s.sourceComparison,'step switch/unmount keeps ref for step4')
+  const second=await mount(api,s)
+  try{
+    assert.equal(second.state.result,null)
+    second.state.form.sourceStartH='0.12'
+    await settle()
+    assert.equal(s.sourceComparison,null)
+    assert.equal(calls,1)
+  }finally{second.done()}
 })
 
 test('双击只发一次，等待读取有提示，输入修改中止并在途响应不回填',async()=>{

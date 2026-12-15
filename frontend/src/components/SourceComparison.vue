@@ -168,6 +168,8 @@ async function focusFirstError(){
 }
 function invalidate(message=true){
   const wasActive=!!result.value||submitting.value||activeRequest
+  if(result.value?.comparison_id)store.clearSourceComparison(result.value.comparison_id)
+  else if(store.sourceComparison)store.clearSourceComparison(store.sourceComparison.comparison_id)
   requestToken++;controller?.abort();controller=null;submitting.value=false;activeRequest=false;waiting.value=false
   result.value=null;error.value=''
   if(wasActive&&message)stale.value=true
@@ -251,6 +253,7 @@ async function run(){
   if(!captured.current())return
   requestToken++;controller?.abort();controller=new AbortController()
   const token=requestToken
+  if(store.sourceComparison)store.clearSourceComparison(store.sourceComparison.comparison_id)
   submitting.value=true;activeRequest=true;waiting.value=false;result.value=null;error.value='';stale.value=false
   const body={
     sample_id:captured.sampleId,project_id:captured.projectId,
@@ -285,6 +288,7 @@ async function run(){
       error.value='返回的对照结果与当前项目、版本或确认输入不一致，已丢弃；请重新确认运行。';return
     }
     result.value=data
+    store.rememberSourceComparison(data)
   }catch(e){
     if(token===requestToken&&captured.current()&&e.name!=='AbortError')
       error.value=e.message||'同批对照未完成，请核对输入后重试；已填写内容均保留。'
@@ -470,6 +474,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <p class="synthetic-badge" v-if="result.synthetic">{{result.synthetic_notice}}</p>
         <p class="conclusion" role="status"><strong>{{result.conclusion}}</strong></p>
         <p class="hint">服务端判定：{{result.verdict}}</p>
+        <p><button type="button" class="mini goto-retest" @click="store.requestSimpleStep(3)">到第4步编辑复测草稿 →</button></p>
         <p v-if="result.precondition" class="warning">{{result.precondition.notice}}（{{result.precondition.message}}）</p>
         <p class="hint">基线：{{result.tolerance?.baseline_definition}}</p>
         <p class="hint">容限：{{result.tolerance?.mgL}} mg/L（{{result.tolerance?.basis}}）· 绝对拟合质量：{{result.tolerance?.absolute_fit_quality?.notice}}</p>

@@ -51,6 +51,10 @@ export const useSessionStore = defineStore('session', {
     previewRequest: 0,
     investigationRevision: 0,
     selectedInvestigationId: '',
+    sourceComparison: null,
+    sourceRetestDraft: null,
+    simpleStepRequest: 0,
+    simpleStepTarget: 0,
     sampleCatalog: [], sampleCatalogLoaded: false, sampleCatalogError: '',
     sampleLastReport: '', sampleLastDetection: null,
   }),
@@ -265,6 +269,59 @@ export const useSessionStore = defineStore('session', {
       if(!card)throw new Error('准备期间数据或项目已变化，请从当前来源重新选择。')
       return card
     },
+    /** @param {import('../types/contracts').JsonObject} result */
+    rememberSourceComparison(result) {
+      if(!result || typeof result !== 'object' || !result.comparison_id) return
+      /** @type {import('../types/contracts').JsonObject} */
+      const scope = result.scope && typeof result.scope === 'object' && !Array.isArray(result.scope) ? result.scope : {}
+      this.sourceComparison = {
+        comparison_id: result.comparison_id,
+        workspace: this.workspaceRevision,
+        projectId: this.projectState.current?.id ?? null,
+        analysis_revision: this.status.analysis_revision ?? 0,
+        results_revision: this.status.results_revision ?? 0,
+        data_version: scope.data_version ?? null,
+        input_fingerprint: scope.input_fingerprint ?? null,
+        alignment_fingerprint: scope.alignment_fingerprint ?? null,
+        synthetic: result.synthetic === true,
+        warning: result.warning ?? null,
+        status: result.status ?? null,
+        verdict: result.verdict ?? '',
+      }
+    },
+    /** @param {string|null} [comparisonId] */
+    clearSourceComparison(comparisonId) {
+      if(!comparisonId || this.sourceComparison?.comparison_id === comparisonId)
+        this.sourceComparison = null
+    },
+    /** @param {number} step */
+    requestSimpleStep(step) {
+      const target = Number(step)
+      if(!Number.isInteger(target) || target < 0 || target > 3) return
+      this.simpleStepTarget = target
+      this.simpleStepRequest++
+    },
+    /** 阶段C显式确认保存新排查任务；不覆盖原草稿，锁忙不重试。 */
+/** @param {import('../types/contracts').SourceRetestConfirmRequest} payload
+     * @param {AbortSignal} [signal]
+     * @param {() => void} [onWaiting]
+     * @returns {Promise<import('../types/contracts').JsonObject>} */
+    async confirmSourceRetest(payload, signal, onWaiting) {
+      return this._run(async()=>{
+        const workspace=this.workspaceRevision
+        const project=this.projectState.current?.id??null
+        const result=await api.confirmSourceRetest(payload, signal, onWaiting)
+        if(workspace!==this.workspaceRevision || project!==(this.projectState.current?.id??null))
+          throw new Error('项目已切换，复测草稿保存结果未应用到当前页面，请重新载入核对。')
+        this.selectedInvestigationId=/** @type {string} */ (result.task_id)
+        this.investigationRevision++
+        if(this.projectState.current?.id) {
+          try {await this.refreshProjects()}
+          catch(e) {result.refresh_warning='记录已保存，但项目列表刷新失败，请刷新任务后核对项目版本。'}
+        }
+        return result
+      })
+    },
     /** @param {string|null} id @param {import('../types/contracts').JsonObject} payload */
     async saveInvestigation(id,payload) {
       return this._run(async()=>{
@@ -426,6 +483,10 @@ export const useSessionStore = defineStore('session', {
       try {
         this.projectState = state
         this.clearQuestionContext()
+        this.sourceComparison = null
+        this.sourceRetestDraft = null
+        this.simpleStepRequest = 0
+        this.simpleStepTarget = 0
         this.chatDraft=''
         this.textQuestions=textQuestionState();this.sideRunning=false
         this.riverForm = state.river_ui?.form || null

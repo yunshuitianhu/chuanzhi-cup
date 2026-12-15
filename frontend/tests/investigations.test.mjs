@@ -74,3 +74,25 @@ test('排查入口解释人工复核和临时会话边界，运行中不可编�
   assert.match(html,/分析执行中/)
   assert.match(html,/<button disabled[^>]*>新建排查任务/)
 })
+
+test('阶段C对照引用和步骤请求仅在当前工作区有效，确认保存走独立幂等端点',async()=>{
+  const store=useSessionStore(createPinia());store.ready=true
+  store.rememberSourceComparison({comparison_id:'b'.repeat(32),synthetic:true,
+    scope:{data_version:'a'.repeat(64),input_fingerprint:'c'.repeat(64),alignment_fingerprint:'d'.repeat(64)},
+    warning:{sample_id:5},status:'ambiguous',verdict:'v'})
+  assert.equal(store.sourceComparison.comparison_id,'b'.repeat(32))
+  store.requestSimpleStep(3)
+  assert.equal(store.simpleStepRequest,1);assert.equal(store.simpleStepTarget,3)
+  let seen=null
+  globalThis.fetch=async(path,options)=>{
+    seen={path,method:options.method,body:JSON.parse(options.body)}
+    return reply({task_id:'retest-task',board:{revision:2,items:[]},idempotent:false,
+      notice:'已确认并保存为新的排查任务（status=open）'})
+  }
+  const result=await store.confirmSourceRetest({preview_id:'p',request_id:'r',hypothesis_id:'zero_load',draft:{status:'open'}})
+  assert.equal(seen.path,'/api/trace/source-retest/confirm');assert.equal(seen.method,'POST')
+  assert.equal(result.task_id,'retest-task');assert.equal(store.selectedInvestigationId,'retest-task')
+  assert.equal(store.investigationRevision,1)
+  store.clearSourceComparison('other');assert.ok(store.sourceComparison)
+  store.clearSourceComparison('b'.repeat(32));assert.equal(store.sourceComparison,null)
+})

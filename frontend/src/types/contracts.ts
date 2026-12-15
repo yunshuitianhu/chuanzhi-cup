@@ -179,6 +179,19 @@ export interface SourceComparisonResponse {
   reference: JsonObject; quality_control: JsonObject; scope: JsonObject
   comparison_id: string
 }
+export interface SourceRetestRequest { comparison_id: string }
+export interface SourceRetestConfirmRequest {
+  preview_id: string; request_id: string; hypothesis_id: string; draft: JsonObject
+}
+export interface SourceRetestResponse {
+  stage: string; version: string; preview_id: string; scope_id: string
+  expected_revision: number; comparison_id: string; scope: JsonObject
+  synthetic: boolean; synthetic_notice: string | null
+  hypotheses: JsonObject[]; prediction_available: boolean
+  comparable_prediction_available: boolean; prediction_basis: JsonObject
+  retest_suggestions: JsonObject[]; missing: JsonObject[]; notices: string[]
+  limits: string[]; advice_boundary: string
+}
 export interface SourceCandidatesResponse {
   version: string; synthetic: boolean; synthetic_notice: string | null
   scope: { project_id: string|null; analysis_revision: number; results_revision: number;
@@ -289,6 +302,7 @@ export interface SessionState {
   blackSpots: BlackSpots | null; crossValidation: JsonObject | null; comprehensive: JsonObject | null
   resultsWarnings: string[]; statusRequest: number; resultsRequest: number; projectRequest: number; previewRequest: number
   investigationRevision: number; selectedInvestigationId: string
+  sourceComparison: JsonObject | null; sourceRetestDraft: JsonObject | null; simpleStepRequest: number; simpleStepTarget: number
   sampleCatalog: SampleInfo[]; sampleCatalogLoaded: boolean; sampleCatalogError: string
   sampleLastReport: string; sampleLastDetection: SampleDetection|null
 }

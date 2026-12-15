@@ -98,6 +98,21 @@ onBeforeUnmount(()=>{version++})
             <pre>{{item.reference.excerpt}}</pre>
           </template>
         </details>
+        <details v-if="selected && board?.items.find(item=>item.id===selected)?.origin.retest_evidence">
+          <summary>阶段C模型复测建议来源快照（非监测规范要求）</summary>
+          <p>来源：{{board.items.find(item=>item.id===selected).origin_label}} · 对照/快照状态：{{board.items.find(item=>item.id===selected).retest_evidence_status==='current'?'对照仍匹配':'原对照已变化或不可用；证据快照保留供追溯，需重新复核'}}</p>
+          <p>模型建议不是监测规范要求、不是法定或执法依据；保存/编辑不会改写该来源快照。</p>
+          <pre>{{JSON.stringify({
+            version: board.items.find(item=>item.id===selected).origin.retest_evidence.version,
+            comparison_id: board.items.find(item=>item.id===selected).origin.retest_evidence.comparison_id,
+            hypothesis_id: board.items.find(item=>item.id===selected).origin.retest_evidence.hypothesis_id,
+            draft_hash: board.items.find(item=>item.id===selected).origin.retest_evidence.draft_hash,
+            snapshot_digest: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot_digest,
+            summary: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.comparison_summary,
+            hypothesis: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.hypothesis?.display_label,
+            boundary: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.hypothesis?.boundary
+          },null,2)}}</pre>
+        </details>
         <details v-if="selected && board?.items.find(item=>item.id===selected)?.origin.analysis_card">
           <summary>AI 建议与确认来源</summary>
           <p>建议经用户确认后加入；来源标记不表示事实已核验，后续修改可在历史中查看。</p>
