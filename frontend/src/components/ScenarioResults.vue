@@ -15,6 +15,7 @@ interface Scenario {
   worst: Observation & { simulated_mgL: number }
 }
 interface Comparison {
+  comparison_id?: string
   verdict: string
   matched: number
   constituent: 'ammonia' | 'do'

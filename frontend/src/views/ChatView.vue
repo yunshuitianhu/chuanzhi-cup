@@ -6,6 +6,7 @@
  * 与自由对话共用同一套 Function Calling 循环。
  */
 import { nextTick, ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useSessionStore } from '../stores/session'
 import { sseHeaders, adoptSessionFrom } from '../api/client'
@@ -40,6 +41,7 @@ function readingKeys(event){
   if((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last)){event.preventDefault();(event.shiftKey?last:first)?.focus()}
 }
 const store = useSessionStore()
+const route = useRoute()
 const input = computed({get:()=>store.chatDraft||'',set:value=>{store.chatDraft=value}})
 const canAsk = computed(()=>store.ready && !store.loading && !store.switchingProject)
 const { chatRunning: running, chatMessages: messages } = storeToRefs(store)
@@ -53,6 +55,7 @@ const fileInput = ref(null)
 const composerEl = ref(null)
 const canAttach = computed(()=>!running.value && !store.loading && store.ready && !store.switchingProject)
 const selectedKind = computed(()=>store.questionContext?.kind || (store.textQuestions?.pendingMain ? 'text_quote' : ''))
+const autoBlockedByScenario = computed(()=>store.questionContext?.kind==='scenario')
 const aiConfigured = computed(()=>!store.config?.keys || store.config.keys.deepseek!==false)
 function ensureAi(){
   if(aiConfigured.value){aiNotice.value='';return true}
@@ -139,6 +142,19 @@ watch(() => [store.selectedInvestigationId,store.investigationRevision], async (
   await nextTick()
   if (current()) document.getElementById('investigation-board')?.scrollIntoView({block:'start'})
 })
+async function revealInvestigationBoard() {
+  const workspace=store.workspaceRevision
+  const current=()=>workspace===store.workspaceRevision && !store.switchingProject && route.hash==='#investigation-board'
+  investigationVisited.value = true
+  await nextTick()
+  if (!current()) return
+  if (investigationDetails.value) investigationDetails.value.open = true
+  await nextTick()
+  if (current()) document.getElementById('investigation-board')?.scrollIntoView({block:'start'})
+}
+watch(() => route.hash, hash => {
+  if (hash === '#investigation-board') revealInvestigationBoard()
+}, { immediate: true })
 const suggestedQuestions = computed(() => props.compact ? [
   '这段河道的污染情况怎么样？',
   '这段河道的污染最可能来自哪里？',
@@ -190,6 +206,10 @@ async function toggleAnalysis(){
 }
 
 async function autoAnalyze() {
+  if(autoBlockedByScenario.value){
+    aiNotice.value='已选择情景对照：请直接提问复核，或先移除情景卡再运行自动分析；自动分析不会丢弃当前情景卡。'
+    return
+  }
   if(!ensureAi())return
   return submit('请开始自动分析。',true)
 }
@@ -274,6 +294,12 @@ async function submit(text,auto) {
   const workspace=store.workspaceRevision, project=store.projectState.current?.id
   const current=()=>workspace===store.workspaceRevision && project===store.projectState.current?.id
   const token=crypto.randomUUID()
+  if(auto && store.questionContext){
+    aiNotice.value=autoBlockedByScenario.value
+      ? '已选择情景对照：请直接提问复核，或先移除情景卡再运行自动分析；自动分析不会丢弃当前情景卡。'
+      : '已选择来源上下文：请直接提问，或先移除卡片再运行自动分析。'
+    return
+  }
   const questionContext=auto?null:store.questionContext
   if(questionContext && (!isQuestionContext(questionContext)||!questionContextMatches(questionContext,store))) {
     store.clearQuestionContext('所选上下文已过期，请重新选择后发送。')
@@ -383,7 +409,7 @@ async function submit(text,auto) {
       <button v-if="compact" type="button" class="info-toggle" :aria-pressed="readingFullscreen" @click="toggleReading">{{readingFullscreen?'退出全屏':'全屏阅读'}}</button>
       <button type="button" class="info-toggle" :aria-expanded="analysisExpanded" aria-controls="chat-analysis-info" @click="toggleAnalysis">{{ analysisExpanded ? '收起分析信息' : '分析信息' }}</button>
       <button v-if="store.questionContext && ['video_frame','image_asset','text_quote'].includes(store.questionContext.kind)" type="button" class="info-toggle side-ask" :disabled="running || store.loading" @click="openSide">侧边追问</button>
-      <button v-if="!compact" class="primary" :disabled="!store.canAnalyze || !store.ready || store.loading || running" :aria-busy="running" @click="autoAnalyze">
+      <button v-if="!compact" class="primary" :disabled="!store.canAnalyze || !store.ready || store.loading || running || autoBlockedByScenario" :title="autoBlockedByScenario ? '已选择情景对照，请直接提问复核或先移除情景卡' : ''" :aria-busy="running" @click="autoAnalyze">
         <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m10 2 1.8 5.7L18 10l-6.2 2.3L10 18l-1.8-5.7L2 10l6.2-2.3Z" /></svg>
         {{ store.sideRunning ? '侧边问答进行中…' : running ? '分析中…' : '开始自动分析' }}
       </button>
@@ -394,6 +420,7 @@ async function submit(text,auto) {
       <span class="context-name" :title="collapsedContext.title">{{ collapsedContext.title }}</span>
       <button type="button" class="context-remove" aria-label="移除当前选择" @click="removeCollapsed">移除</button>
     </div>
+    <p v-if="!compact && autoBlockedByScenario" class="tip warning" role="status">已选择情景对照：自动分析已停用，请直接提问复核，或先移除情景卡后再运行自动分析。</p>
     <p v-if="store.questionContextNotice" class="tip warning" role="status">{{store.questionContextNotice}}</p>
     <div id="chat-analysis-info"><div v-if="analysisExpanded" class="analysis-info">
       <div class="context-strip" aria-label="详细分析上下文">

@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'vite'
+import {createSSRApp} from 'vue'
+import {renderToString} from '@vue/server-renderer'
 import {createPinia} from 'pinia'
+import {createRouter,createMemoryHistory} from 'vue-router'
 import {isQuestionContext,questionContextLocation,questionContextMatches} from '../src/utils/questionContext.js'
 const memory=new Map()
 globalThis.localStorage={getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}
@@ -30,6 +33,50 @@ test('来源卡路由由枚举和ID重建，导入的URL不能执行',()=>{
     selection:{comparison_id:'f'.repeat(32)},source_url:'/river?context_id='+scenarioId+'#river-pollution'})
   assert.equal(isQuestionContext(scenario),true)
   assert.deepEqual(questionContextLocation(scenario),{path:'/river',query:{context_id:scenarioId},hash:'#river-pollution'})
+})
+
+test('情景对照来源卡展示摘要与边界，并可回跳河道污染情景',async()=>{
+  const {default:Card}=await server.ssrLoadModule('/src/components/QuestionContextCard.vue')
+  const pinia=createPinia(),v=useSessionStore(pinia)
+  v.status={has_data:true,analysis_revision:2,results_revision:3}
+  v.projectState.current={id:'project-a'}
+  const id='c'.repeat(32)
+  const context=card({id,kind:'scenario',title:'排放情景对照 · 氨氮 · 43 条配准记录',
+    summary:'容限 0.05 mg/L。仅备选1在容限内。',notice:'仅比较用户设定的单源情景，未对企业或排口归因。',
+    selection:{comparison_id:'f'.repeat(32)},excerpt:'零负荷 · RMSE 0.2 mg/L · 超出',
+    source_url:'/river?context_id='+id+'#river-pollution'})
+  const app=createSSRApp(Card,{context,removable:true,compact:false})
+  app.use(pinia)
+  const router=createRouter({history:createMemoryHistory(),routes:['/chat','/charts','/river','/tech'].map(path=>({path,component:{render:()=>null}}))})
+  await router.push('/chat');app.use(router)
+  const html=await renderToString(app)
+  assert.match(html,/情景对照/)
+  assert.match(html,/仅备选1在容限内/)
+  assert.match(html,/零负荷 · RMSE/)
+  assert.match(html,/版本匹配/)
+  assert.match(html,/未对企业或排口归因/)
+  assert.ok(html.includes(`href="/river?context_id=${id}#river-pollution"`))
+})
+
+test('有情景卡时对话页禁用自动分析并显示原因',async()=>{
+  const saved={request:globalThis.requestAnimationFrame,cancel:globalThis.cancelAnimationFrame}
+  globalThis.requestAnimationFrame=()=>0;globalThis.cancelAnimationFrame=()=>{}
+  try{
+  const {default:ChatView}=await server.ssrLoadModule('/src/views/ChatView.vue')
+  const pinia=createPinia(),v=useSessionStore(pinia)
+  Object.assign(v,{ready:true,status:{has_data:true,rows:6,analysis_revision:2,results_revision:3},
+    projectState:{current:{id:'project-a'},projects:[]},config:{keys:{deepseek:true},target_water_class:'V',valid_classes:[]}})
+  const id='c'.repeat(32)
+  v.questionContext=card({id,kind:'scenario',title:'排放情景对照',summary:'仅备选1在容限内',
+    selection:{comparison_id:'f'.repeat(32)},source_url:'/river?context_id='+id+'#river-pollution'})
+  const app=createSSRApp(ChatView);app.use(pinia)
+  const router=createRouter({history:createMemoryHistory(),routes:['/chat','/charts','/river','/tech'].map(path=>({path,component:{render:()=>null}}))})
+  await router.push('/chat');app.use(router)
+  const html=await renderToString(app)
+  assert.match(html,/<button[^>]*class="primary"[^>]*disabled/)
+  assert.match(html,/自动分析已停用/)
+  assert.match(html,/情景对照/)
+  }finally{globalThis.requestAnimationFrame=saved.request;globalThis.cancelAnimationFrame=saved.cancel}
 })
 
 test('情景对照带入只准备来源卡与草稿，发送前不调用对话接口',async()=>{

@@ -19,13 +19,13 @@ const settings={roi:[0,0,1,1],roi_confirmed:false,roi_note:'',reviewer:'',sync_c
 const row=id=>({id,time_sec:id*5,roi:[0,0,1,1],review:{decision:'pending',reviewer:'',notes:'',roi:null}})
 const report=(offset=0)=>({revision:'r'.repeat(64),settings:structuredClone(settings),rows:Array.from({length:20},(_,i)=>row(i+offset)),total:40,summary:{frames:40},notice:'current'})
 let serial=0
-async function mount(name,initialProps={},query={}){
+async function mount(name,initialProps={},query={},options={}){
  const pushes=[],clears=[],requests=[],focuses=[],scrolls=[],frames=[]
  const props=reactive(initialProps),route=reactive({query,name:'charts'}),store=reactive({ready:true,loading:false,chatRunning:false,switchingProject:false,workspaceRevision:1,simpleChatRequest:0,
   projectState:{current:{id:'a'}},status:{has_data:true,analysis_revision:1,results_revision:1,rows:1805,video_frames:40,video_filename:'controlled'},config:{target_water_class:'V',keys:{}},
   async prepareQuestionContext(selector){requests.push(selector);return card()},
   clearQuestionContextById(value){clears.push(value)},refreshStatus:async()=>{},async _run(fn){store.loading=true;try{return await fn()}finally{store.loading=false}}})
- const api={ragStatus:async()=>({available:true}),ragSearch:async()=>({'检索结果':[],retrieval_id:'a'.repeat(32)}),questionContext:async value=>card(value),videoQuality:async offset=>report(offset),videoFrame:async frameId=>{frames.push(frameId);return {frame:row(frameId),image_base64:'fixture'}},
+ const api={ragStatus:async()=>({available:true}),ragSearch:async()=>({'检索结果':[],retrieval_id:'a'.repeat(32)}),questionContext:async value=>card(value,options.kind||'sample'),videoQuality:async offset=>report(offset),videoFrame:async frameId=>{frames.push(frameId);return {frame:row(frameId),image_base64:'fixture'}},
   timeSeries:async()=>({time:['2026-10-26T09:00:00','2026-10-26T10:00:00'],panels:['ammonia_nitrogen','dissolved_oxygen','turbidity','ph'].map(key=>({key,label:key,unit:'mg/L',color:'#fff',values:[1,2],limit:null})),black_spots:[],target_water_class:'V'})}
  const savedDocument=globalThis.document
  globalThis.document={getElementById:key=>({scrollIntoView:()=>scrolls.push(key)})}
@@ -90,6 +90,10 @@ test('真实的来源准备失败保留提示且不导航',async()=>{
 test('来源返回校验通过后才发出定位事件',async()=>{
  const v=await mount('ContextSourceFocus',{kinds:['sample']},{context_id:id})
  try{assert.equal(v.state.card.id,id);assert.equal(v.focuses.at(-1).selection.sample_id,0);assert.deepEqual(v.scrolls,['trace-map'])}finally{v.close()}
+})
+test('情景对照来源核对后定位回河道污染情景锚点',async()=>{
+ const v=await mount('ContextSourceFocus',{kinds:['scenario']},{context_id:id},{kind:'scenario'})
+ try{assert.equal(v.state.card.id,id);assert.equal(v.focuses.at(-1).kind,'scenario');assert.deepEqual(v.scrolls,['river-pollution'])}finally{v.close()}
 })
 test('来源过期时撤掉旧指向并显示错误',async()=>{
  const v=await mount('ContextSourceFocus',{kinds:['sample']},{context_id:id})

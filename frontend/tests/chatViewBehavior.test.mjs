@@ -21,8 +21,9 @@ const renderer=createRenderer({
 })
 const settle=async()=>{await nextTick();await new Promise(r=>setImmediate(r));await nextTick()}
 
-async function mount() {
+async function mount(options={}) {
   const calls=[],scrolls=[],listeners=new Map(),frames=new Map()
+  const route=reactive({hash:options.hash||'',path:'/chat',query:{},name:'chat'})
   let selection={isCollapsed:true},frameId=0
   const store=reactive({
     ready:true,loading:false,chatRunning:false,chatMessages:[],chatStreaming:false,
@@ -49,9 +50,11 @@ async function mount() {
   globalThis.fetch=async(_url,options)=>{calls.push(JSON.parse(options.body));return {ok:true,
     body:[['delta',{text:'测试回答'}],['done',{status:'succeeded'}]],headers:{get:()=> 'run-test'}}}
   globalThis.__q17ChatStore=store
+  globalThis.__q17ChatRoute=route
   const fixture='data:text/javascript,'+encodeURIComponent(
     "import {toRefs} from "+JSON.stringify(vueURL)+";export const storeToRefs=toRefs;"+
     "export const useSessionStore=()=>globalThis.__q17ChatStore;"+
+    "export const useRoute=()=>globalThis.__q17ChatRoute;"+
     "export const sseHeaders=()=>({});export const adoptSessionFrom=()=>{};"+
     "export const toastErr=()=>{};export const consumeAgentStream=async(events,onEvent)=>{for(const event of events)await onEvent(...event)};"+
     "export default {render:()=>null}")
@@ -63,8 +66,9 @@ async function mount() {
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64')+'#'+(++serial))
   Component.render=()=>null
   const app=renderer.createApp(Component),vm=app.mount({children:[]})
+  if(options.investigationDetails)vm.$.setupState.investigationDetails=options.investigationDetails
   await settle()
-  return {state:vm.$.setupState,store,calls,scrolls,listeners,frames,settle,
+  return {state:vm.$.setupState,store,route,calls,scrolls,listeners,frames,settle,
     setSelection(next){selection=next},
     close(){app.unmount();globalThis.window=saved.window;globalThis.document=saved.document;globalThis.fetch=saved.fetch;
       globalThis.requestAnimationFrame=saved.request;globalThis.cancelAnimationFrame=saved.cancel},
@@ -359,6 +363,79 @@ test('空会话没有监测表和引用时仍可直接发送普通概念问题',
   }finally{v.close()}
 })
 
+
+function scenarioContext(){
+  return {...selectedContext('scenario'),title:'排放情景对照',summary:'容限 0.05 mg/L。仅备选1在容限内。',
+    selection:{comparison_id:'f'.repeat(32)},source_url:'/river?context_id='+'e'.repeat(32)+'#river-pollution'}
+}
+
+test('情景卡存在时自动分析停用并说明原因，卡片与问题草稿保留',async()=>{
+  const v=await mount()
+  try{
+    const scenario=scenarioContext()
+    v.store.questionContext=scenario
+    v.state.input='我编辑中的复核问题'
+    assert.equal(v.state.autoBlockedByScenario,true)
+    await v.state.autoAnalyze()
+    assert.equal(v.calls.length,0)
+    assert.equal(v.store.questionContext.id,scenario.id)
+    assert.equal(v.state.input,'我编辑中的复核问题')
+    assert.match(v.state.aiNotice,/情景对照/)
+    assert.match(v.state.aiNotice,/移除/)
+    await v.state.submit('请开始自动分析。',true)
+    assert.equal(v.calls.length,0)
+    assert.equal(v.store.questionContext.id,scenario.id)
+  }finally{v.close()}
+})
+
+test('没有选择时自动分析仍可发送，不改变普通模式能力',async()=>{
+  const v=await mount()
+  try{
+    await v.state.autoAnalyze()
+    await v.settle()
+    assert.equal(v.calls.length,1)
+    assert.deepEqual(v.calls[0],{message:'请开始自动分析。',auto:true})
+  }finally{v.close()}
+})
+
+test('情景卡只随明确发送提交，确认前不会自动请求模型',async()=>{
+  const v=await mount()
+  try{
+    const scenario=scenarioContext()
+    v.store.questionContext=scenario
+    await v.settle()
+    assert.equal(v.calls.length,0)
+    v.state.input='请复核这组排放情景对照'
+    await v.state.send()
+    assert.equal(v.calls.length,1)
+    assert.equal(v.calls[0].auto,false)
+    assert.equal(v.calls[0].context_id,scenario.id)
+  }finally{v.close()}
+})
+
+test('直接导航到排查任务锚点会展开任务面板并定位',async()=>{
+  const details={open:false}
+  const v=await mount({hash:'#investigation-board',investigationDetails:details})
+  try{
+    await v.settle()
+    assert.equal(v.state.investigationVisited,true)
+    assert.equal(details.open,true)
+    assert.equal(v.scrolls.at(-1).id,'investigation-board')
+  }finally{v.close()}
+})
+
+test('同页跳转到排查任务锚点会展开任务面板并定位',async()=>{
+  const details={open:false}
+  const v=await mount({investigationDetails:details})
+  try{
+    assert.equal(details.open,false)
+    v.route.hash='#investigation-board'
+    await v.settle()
+    assert.equal(v.state.investigationVisited,true)
+    assert.equal(details.open,true)
+    assert.equal(v.scrolls.at(-1).id,'investigation-board')
+  }finally{v.close()}
+})
 
 test('未配置模型Key时保留问题并提示离线能力，不发送请求',async()=>{
   const v=await mount()
