@@ -1,0 +1,447 @@
+"""阶段A：离线候选清单与缺参引导的行为回归（无网络、无模型计算、无写入）。"""
+from copy import deepcopy
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from backend import sample_catalog
+from backend.data_service import apply_monitoring, parse_monitoring
+from backend.main import app
+from backend.session import STORE, Session
+from backend.source_candidates import _is_synthetic
+from river_model.config import RiverConfig
+from river_model.fixtures import uniform_hydro
+from river_model.state import RiverModelState
+from water_quality_mcp.src.water_quality_mcp.analysis import find_black_spots
+from water_quality_mcp.src.water_quality_mcp.data_quality import coordinate_mask
+from water_quality_mcp.src.water_quality_mcp.geo_tools import wgs84_to_gcj02
+
+ROOT = Path(__file__).resolve().parents[1]
+ROUTE_BY_SAMPLE = {'S01': 'nanjing', 'S02': 'nanjing', 'S03': 'chengdu',
+                   'S04': 'chengdu', 'S05': 'hangzhou', 'S06': 'hangzhou'}
+
+
+def load_sample_into(session, sample_id):
+    item, raw = sample_catalog.get_sample(sample_id)
+    df, report = parse_monitoring(raw, item['file'])
+    if df is None:
+        raise AssertionError(f'无法解析样例 {sample_id}: {report}')
+    apply_monitoring(session, df, item['file'])
+    session.df.attrs['sample_meta'] = {
+        'id': item['id'], 'version': item['version'], 'title': item['title'],
+        'data_kind': item['data_kind'], 'source_reference': item['source_reference'],
+    }
+    raw_detection, black = find_black_spots(session.df, session.analysis_config)
+    session.set_detection(raw_detection, black)
+    return session
+
+
+def confirmed_alignment(sample_id):
+    from scripts.generate_synthetic_monitoring import ROUTES, route_coordinates
+    points, _ = route_coordinates(ROUTES[ROUTE_BY_SAMPLE[sample_id]])
+    path = points[:, [1, 0]].tolist()  # generator returns (lon, lat), AlignmentRequest uses [lat, lon]
+    return {
+        'reference_path': path,
+        'model_origin': '2026-10-24T09:00:00+08:00',
+        'monitoring_timezone': 'Asia/Shanghai',
+        'time_offset_s': 0.,
+        'max_distance_m': 50.,
+        'ambiguity_m': 5.,
+        'max_speed_mps': 10.,
+        'confirmed': True,
+        'reference_note': '受控测试参考线（非现场测绘）',
+        'constituent': 'ammonia',
+    }
+
+
+def build_linear_session(session):
+    """非仿真受控数据：直线参考线，一个上游预警点。"""
+    df = pd.DataFrame({
+        'datetime': pd.date_range('2026-01-01 09:00:00', periods=2, freq='5min'),
+        'latitude': [0.0, 0.0],
+        'longitude': [0.006, 0.001],
+        'ammonia_nitrogen': [8.0, 0.5],
+        'dissolved_oxygen': [1.0, 7.0],
+        'cod': [20.0, 20.0], 'turbidity': [12.0, 12.0], 'ph': [7.2, 7.2],
+    })
+    apply_monitoring(session, df, 'controlled_observation.csv')
+    session.df.attrs['sample_meta'] = {'id': 'controlled', 'data_kind': 'declared_observation',
+                                      'title': '受控测试', 'version': 'test'}
+    raw, black = find_black_spots(session.df, session.analysis_config)
+    session.set_detection(raw, black)
+    if black is None or 0 not in black.index:
+        raise AssertionError('受控样本未形成预警点')
+    session.river_ui['alignment'] = {
+        'reference_path': [[0., 0.], [0., 0.01]],
+        'model_origin': '2026-01-01T09:00:00+08:00',
+        'monitoring_timezone': 'Asia/Shanghai',
+        'time_offset_s': 0., 'max_distance_m': 50., 'ambiguity_m': 5., 'max_speed_mps': 10.,
+        'confirmed': True, 'reference_note': '受控直线参考线（非现场测绘）',
+        'constituent': 'ammonia',
+    }
+    state = RiverModelState(
+        config=RiverConfig(river_name='受控直线河段', length_m=1112.),
+        hydro_result=uniform_hydro(1112., 10., 1., .25, 5),
+        model_initialized=True,
+    )
+    session.river_state = state
+    return df
+
+
+class SourceCandidatesStageATests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='stage-a-candidates-')
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {'WQ_PROJECT_HOME': str(Path(self.tmp.name) / 'home')})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.sid = self.client.get('/api/session').headers['X-Session-Id']
+        self.headers = {'X-Session-Id': self.sid}
+        self.session = STORE.get(self.sid)
+        self.addCleanup(STORE.drop, self.sid)
+
+    def preview(self, sample_id, **extra):
+        body = {
+            'sample_id': sample_id,
+            'project_id': self.session.project_id or None,
+            'analysis_revision': self.session.analysis_revision,
+            'results_revision': self.session.results_revision,
+            **extra,
+        }
+        return self.client.post('/api/trace/source-candidates', headers=self.headers, json=body)
+
+    def warning_ids(self):
+        located = coordinate_mask(self.session.df).to_numpy(dtype=bool)
+        positions = self.session.black_spots.index if self.session.black_spots is not None else []
+        # use map_samples ids matching warning rows through endpoint-visible sample ids
+        out = []
+        from backend.source_candidates import warning_rows_by_position
+        for pos in warning_rows_by_position(self.session.df, self.session.black_spots):
+            if pos < len(self.session.df) and located[pos]:
+                out.append(pos)
+        return sorted(out)
+
+    def test_s04_offline_candidate_preview_is_read_only_and_no_external_or_chat(self):
+        load_sample_into(self.session, 'S04')
+        self.session.river_ui['alignment'] = confirmed_alignment('S04')
+        self.session.river_state = RiverModelState(
+            config=RiverConfig(river_name='成都南河测试段', length_m=2412.),
+            hydro_result=uniform_hydro(2412., 28., 1.6, .18, 5),
+            model_initialized=True,
+        )
+        warning_id = self.warning_ids()[0]
+        before_df = self.session.df.copy(deep=True)
+        before_ui = deepcopy(self.session.river_ui)
+        before_messages = deepcopy(self.session.messages)
+        before_tool = deepcopy(self.session.tool_evidence)
+        before_revisions = (self.session.analysis_revision, self.session.results_revision)
+        with patch('requests.get', side_effect=AssertionError('external HTTP forbidden')), \
+             patch('requests.Session.request', side_effect=AssertionError('external HTTP forbidden')), \
+             patch('water_quality_mcp.src.water_quality_mcp.trace_engine.multi_source_trace',
+                   side_effect=AssertionError('external trace forbidden')), \
+             patch('water_quality_mcp.src.water_quality_mcp.source_prediction.predict_sources',
+                   side_effect=AssertionError('enterprise prediction forbidden')), \
+             patch('water_quality_mcp.src.water_quality_mcp.config.resolve_api_key',
+                   return_value='configured-key-for-controlled-test'):
+            response = self.preview(warning_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertTrue(data['synthetic'])
+        self.assertIn('仿真', data['synthetic_notice'])
+        self.assertEqual(data['scope']['warning']['sample_id'], warning_id)
+        self.assertEqual(len(data['scope']['data_version']), 64)
+        self.assertEqual(data['warning']['sample_id'], warning_id)
+        self.assertIs(data['warning']['is_warning'], True)
+        self.assertIsNotNone(data['warning']['time'])
+        self.assertIsNotNone(data['warning']['coord'])
+        self.assertEqual(set(data['warning']['values']), {'ammonia_nitrogen', 'dissolved_oxygen', 'cod', 'turbidity', 'ph'})
+        self.assertTrue(data['reference']['direction_confirmed'])
+        self.assertEqual(data['reference']['source'], 'river_ui.alignment')
+        self.assertIn('sample_timezone', [m['code'] for m in data['missing']])
+        self.assertFalse(data['reference']['sample_time_declared'])
+        self.assertIn('未声明时区', data['reference']['sample_time_notice'])
+        self.assertTrue(data['model']['has_hydro'])
+        self.assertGreater(data['model']['mean_velocity_mps'], 0)
+        self.assertGreaterEqual(len(data['candidates']), 2)
+        for candidate in data['candidates']:
+            self.assertEqual(candidate['source_kind'], 'synthetic_test_position')
+            self.assertEqual(candidate['coordinate_system'], 'WGS84')
+            self.assertEqual(candidate['manual_confirmation']['status'], 'synthetic_test_position')
+            self.assertTrue(candidate['basis'])
+            self.assertTrue(candidate['unknowns'])
+            self.assertIn(candidate['screen_status'], ('pending_verification',))
+            self.assertNotIn(candidate['screen_status'], ('matched', 'confirmed', 'verified'))
+            self.assertIn('chainage_conversion', candidate)
+            self.assertIs(candidate['chainage_conversion']['confirmed'], False)
+            self.assertTrue(candidate['reference_line']['chainage_m'] >= 0)
+            self.assertTrue(candidate['same_reach']['status'] == 'pending_verification')
+            self.assertTrue(candidate['same_reach']['reasons'])
+        # No external/enterprise/chat/save call and no session mutation.
+        pd.testing.assert_frame_equal(self.session.df, before_df)
+        self.assertEqual(self.session.river_ui, before_ui)
+        self.assertEqual(self.session.messages, before_messages)
+        self.assertEqual(self.session.tool_evidence, before_tool)
+        self.assertEqual((self.session.analysis_revision, self.session.results_revision), before_revisions)
+
+    def test_missing_reference_line_and_playback_reference_are_not_flow_direction(self):
+        load_sample_into(self.session, 'S04')
+        warning_id = self.warning_ids()[0]
+        self.session.river_ui['playback_reference'] = {
+            'start': 0, 'end': 100, 'reverse': False,
+            'reference_path': [[30.65, 104.07], [30.65, 104.08]],
+            'confirmed': True, 'reference_note': '仅地图播放候选航段',
+        }
+        response = self.preview(warning_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        codes = [item['code'] for item in data['missing']]
+        self.assertIn('reference_line', codes)
+        self.assertIn('flow_direction', codes)
+        self.assertIn('time_origin', codes)
+        self.assertIn('no_candidates', codes)
+        self.assertEqual(data['candidates'], [])
+        self.assertTrue(data['reference']['ignored_playback_reference'])
+        self.assertFalse(data['reference']['direction_confirmed'])
+        detail = ' '.join(item['detail'] for item in data['missing'] if item['code'] == 'flow_direction')
+        self.assertIn('船', detail)
+        self.assertIn('自动预览', detail)
+        for item in data['missing']:
+            if item['code'] in ('reference_line', 'flow_direction', 'time_origin'):
+                self.assertEqual(item['action']['route'], '/river#river-alignment')
+
+    def test_unconfirmed_alignment_points_to_missing_flow_and_origin(self):
+        load_sample_into(self.session, 'S04')
+        warning_id = self.warning_ids()[0]
+        alignment = confirmed_alignment('S04')
+        alignment['confirmed'] = False
+        alignment['model_origin'] = '2026-10-24T09:00:00'
+        self.session.river_ui['alignment'] = alignment
+        response = self.preview(warning_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        codes = [item['code'] for item in data['missing']]
+        self.assertIn('flow_direction', codes)
+        self.assertIn('time_origin', codes)
+        self.assertNotIn('reference_line', codes)
+        self.assertFalse(data['reference']['direction_confirmed'])
+        for candidate in data['candidates']:
+            self.assertEqual(candidate['direction']['status'], 'unknown')
+            self.assertIn('船行方向', candidate['direction']['basis'])
+            self.assertIn('未声明时区', ' '.join(candidate['time_reachability']['reasons']))
+            self.assertIn('流向或预警点投影待核实', candidate['unknowns'])
+
+    def test_near_branch_points_pending_far_point_excluded_and_source_fields_preserved(self):
+        build_linear_session(self.session)
+        self.assertFalse(_is_synthetic(self.session)[0])
+        upstream_lat, upstream_lon = 0.0, 0.003
+        near_lat, near_lon = 25. / 111195., 0.003
+        far_lat, far_lon = 60. / 111195., 0.004
+        gcj_lat, gcj_lon = wgs84_to_gcj02(0.0, 0.002)
+        csv_text = (
+            '名称,类型,纬度,经度,坐标系,主要污染物,数据来源,数据日期,来源链接,人工确认\n'
+            f'上游主槽点,用户标记,{upstream_lat},{upstream_lon},WGS84,氨氮,现场标记,2026-01-03,https://example.invalid/up,是\n'
+            f'近距支流点,排口,{near_lat},{near_lon},WGS84,氨氮,用户提供,2026-01-04,,否\n'
+            f'外点,排口,{far_lat},{far_lon},WGS84,氨氮,用户提供,2026-01-04,,否\n'
+            f'GCJ候选,排口,{gcj_lat:.8f},{gcj_lon:.8f},GCJ-02,氨氮,商业地图抄录,2026-01-05,https://example.invalid/poi,是\n'
+            f'某企业,企业,0.0,0.002,WGS84,氨氮,名录线索,2026-01-06,https://example.invalid/ent,否\n'
+            '某许可,许可证,,,,许可线索,2026-01-07,,否\n'
+        )
+        response = self.preview(0, candidates_csv=csv_text)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        names = [item['name'] for item in data['candidates']]
+        self.assertEqual(names, ['上游主槽点', '近距支流点', '外点', 'GCJ候选'])
+        self.assertNotIn('某企业', names)
+        self.assertNotIn('某许可', names)
+        by_name = {item['name']: item for item in data['candidates']}
+        near = by_name['近距支流点']
+        self.assertEqual(near['screen_status'], 'pending_verification')
+        self.assertEqual(near['same_reach']['status'], 'pending_verification')
+        self.assertTrue(20 <= near['reference_line']['distance_to_reference_m'] <= 30)
+        text = ' '.join(near['same_reach']['reasons'])
+        self.assertIn('支流', text)
+        self.assertIn('不能仅凭', text)
+        self.assertIn('待核实', text)
+        self.assertNotIn('matched', json.dumps(near, ensure_ascii=False))
+        far = by_name['外点']
+        self.assertEqual(far['screen_status'], 'excluded')
+        self.assertEqual(far['same_reach']['status'], 'excluded')
+        self.assertTrue(55 <= far['reference_line']['distance_to_reference_m'] <= 65)
+        self.assertIn('超出', ' '.join(far['failed_reasons']))
+        main = by_name['上游主槽点']
+        self.assertEqual(main['direction']['status'], 'upstream')
+        self.assertEqual(main['same_reach']['status'], 'pending_verification')
+        self.assertEqual(main['source'], '现场标记')
+        self.assertEqual(main['data_date'], '2026-01-03')
+        self.assertEqual(main['source_link'], 'https://example.invalid/up')
+        self.assertEqual(main['coordinate_system'], 'WGS84')
+        self.assertTrue(main['manual_confirmation']['confirmed'])
+        self.assertIn('未独立核验', main['manual_confirmation']['label'])
+        self.assertIs(main['chainage_conversion']['confirmed'], False)
+        self.assertIn('不', main['chainage_conversion']['notice'])
+        self.assertEqual(main['time_reachability']['status'], 'pending_verification')
+        self.assertGreater(main['time_reachability']['minimum_travel_min'], 0)
+        self.assertIn('2026-01-03', main['original_fields']['数据日期'])
+        gcj = by_name['GCJ候选']
+        self.assertEqual(gcj['coordinate_system'], 'GCJ-02')
+        self.assertTrue(gcj['coordinate_conversion']['converted'])
+        self.assertIn('GCJ-02', gcj['coordinate_conversion']['note'])
+        self.assertLess(abs(gcj['coordinates_wgs84'][0]), 1e-6)
+        self.assertLess(abs(gcj['coordinates_wgs84'][1] - 0.002), 2e-4)
+        lead_names = [item['name'] for item in data['leads']]
+        self.assertIn('某企业', lead_names)
+        self.assertIn('某许可', lead_names)
+        for lead in data['leads']:
+            self.assertIs(lead['used_as_candidate'], False)
+            self.assertIs(lead['coordinates_projected_to_chainage'], False)
+            self.assertIsNone(lead['chainage'])
+        permit = next(item for item in data['leads'] if item['name'] == '某许可')
+        self.assertIsNone(permit['original_coordinates'])
+        self.assertIsNone(permit['coordinates_wgs84'])
+        self.assertIn('缺少坐标', permit['reason'])
+        enterprise = next(item for item in data['leads'] if item['name'] == '某企业')
+        self.assertEqual(enterprise['coordinate_system'], 'WGS84')
+        self.assertIn('不把企业', enterprise['reason'])
+
+    def test_synthetic_redacts_user_real_looking_candidates_even_with_configured_keys(self):
+        load_sample_into(self.session, 'S04')
+        self.session.river_ui['alignment'] = confirmed_alignment('S04')
+        warning_id = self.warning_ids()[0]
+        unique_lat, unique_lon = 30.123456, 104.123456
+        csv_text = (
+            '名称,类型,纬度,经度,坐标系,数据来源,数据日期,来源链接,人工确认\n'
+            f'真实感企业A,企业,{unique_lat},{unique_lon},WGS84,用户提供,2026-01-01,https://example.invalid/a,是\n'
+            f'真实感排口B,排口,30.123457,104.123457,WGS84,用户提供,2026-01-01,https://example.invalid/b,是\n'
+            '受控测试位置C,仿真测试位置,30.648,104.070,GCJ-02,用户提供,,,是\n'
+        )
+        with patch('requests.get', side_effect=AssertionError('external HTTP forbidden')), \
+             patch('requests.Session.request', side_effect=AssertionError('external HTTP forbidden')), \
+             patch('water_quality_mcp.src.water_quality_mcp.trace_engine.multi_source_trace',
+                   side_effect=AssertionError('external trace forbidden')), \
+             patch('water_quality_mcp.src.water_quality_mcp.source_prediction.predict_sources',
+                   side_effect=AssertionError('enterprise prediction forbidden')), \
+             patch('water_quality_mcp.src.water_quality_mcp.config.resolve_api_key',
+                   return_value='configured-key-for-controlled-test'):
+            response = self.preview(warning_id, candidates_csv=csv_text)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        raw_text = json.dumps(data, ensure_ascii=False)
+        self.assertNotIn('真实感企业A', raw_text)
+        self.assertNotIn('真实感排口B', raw_text)
+        self.assertNotIn('30.123456', raw_text)
+        self.assertNotIn('104.123456', raw_text)
+        self.assertNotIn('30.123457', raw_text)
+        self.assertNotIn('https://example.invalid/a', raw_text)
+        self.assertNotIn('https://example.invalid/b', raw_text)
+        self.assertTrue(all(c['source_kind'] == 'synthetic_test_position' for c in data['candidates']))
+        self.assertTrue(any(c['name'] == '受控测试位置C' for c in data['candidates']))
+        self.assertEqual(len(data['leads']), 2)
+        for lead in data['leads']:
+            self.assertEqual(lead['status'], 'excluded_synthetic')
+            self.assertEqual(lead['source_kind'], 'excluded_user_lead')
+            self.assertIsNone(lead['coordinates'])
+            self.assertIs(lead['used_as_candidate'], False)
+            self.assertIn('用户', lead['reason'])
+
+    def test_selected_warning_identity_and_request_scope_are_verified(self):
+        load_sample_into(self.session, 'S04')
+        self.session.river_ui['alignment'] = confirmed_alignment('S04')
+        warning_ids = self.warning_ids()
+        warning_id = warning_ids[0]
+        non_warning = next(i for i in range(min(200, len(self.session.df)))
+                           if i not in set(warning_ids))
+        self.assertEqual(self.preview(non_warning).status_code, 409)
+        self.assertEqual(self.preview(len(self.session.df)).status_code, 404)
+        valid = self.preview(warning_id).json()
+        self.assertEqual(valid['warning']['sample_id'], warning_id)
+        self.assertEqual(valid['scope']['warning']['record_id'], valid['warning']['record_id'])
+        other = self.preview(warning_ids[1]).json()
+        self.assertNotEqual(other['scope']['warning']['record_id'], valid['scope']['warning']['record_id'])
+        self.assertEqual(self.preview(warning_id, project_id='another-project').status_code, 409)
+        self.assertEqual(self.preview(warning_id, analysis_revision=self.session.analysis_revision + 1).status_code, 409)
+        self.assertEqual(self.preview(warning_id, results_revision=self.session.results_revision + 1).status_code, 409)
+        before = valid['scope']['data_version']
+        self.session.df.iloc[warning_id, self.session.df.columns.get_loc('ammonia_nitrogen')] += 0.1
+        after = self.preview(warning_id).json()
+        self.assertNotEqual(after['scope']['data_version'], before)
+        if self.session.river_ui.get('alignment'):
+            fp_before = after['scope']['alignment_fingerprint']
+            self.session.river_ui['alignment']['reference_note'] = '参考线已修改'
+            changed_fp = self.preview(warning_id).json()['scope']['alignment_fingerprint']
+            self.assertNotEqual(changed_fp, fp_before)
+
+    def test_all_synthetic_samples_follow_same_isolation_and_no_external_calls(self):
+        for sample_id in ('S01', 'S02', 'S03', 'S04', 'S05', 'S06'):
+            with self.subTest(sample_id=sample_id):
+                STORE.drop(self.sid)
+                self.sid = self.client.get('/api/session').headers['X-Session-Id']
+                self.headers = {'X-Session-Id': self.sid}
+                self.session = STORE.get(self.sid)
+                load_sample_into(self.session, sample_id)
+                self.assertTrue(_is_synthetic(self.session)[0])
+                self.assertTrue(self.session.df.attrs['sample_meta']['data_kind'] == 'synthetic')
+                self.session.river_ui['alignment'] = confirmed_alignment(sample_id)
+                ids = self.warning_ids()
+                csv_text = ('名称,类型,纬度,经度,坐标系,数据来源,数据日期\n'
+                            '真实感企业A,企业,30.123456,104.123456,WGS84,用户提供,2026-01-01\n')
+                with patch('requests.get', side_effect=AssertionError('external HTTP forbidden')), \
+                     patch('requests.Session.request', side_effect=AssertionError('external HTTP forbidden')), \
+                             patch('water_quality_mcp.src.water_quality_mcp.trace_engine.multi_source_trace',
+                           side_effect=AssertionError('external trace forbidden')), \
+                     patch('water_quality_mcp.src.water_quality_mcp.source_prediction.predict_sources',
+                           side_effect=AssertionError('enterprise prediction forbidden')), \
+                     patch('water_quality_mcp.src.water_quality_mcp.config.resolve_api_key',
+                           return_value='configured-key-for-controlled-test'):
+                    if not ids:
+                        response = self.preview(0, candidates_csv=csv_text)
+                        self.assertEqual(response.status_code, 409, response.text)
+                        continue
+                    response = self.preview(ids[0], candidates_csv=csv_text)
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertTrue(data['synthetic'])
+                text = json.dumps(data, ensure_ascii=False)
+                self.assertNotIn('真实感企业A', text)
+                self.assertNotIn('30.123456', text)
+                self.assertTrue(all(c['source_kind'] == 'synthetic_test_position' for c in data['candidates']))
+                self.assertFalse(data['reference']['sample_time_declared'])
+
+    def test_trace_map_marks_warning_samples_for_selection_snapshot(self):
+        load_sample_into(self.session, 'S04')
+        response = self.client.get('/api/charts/trace-map', headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        warnings = [s for s in payload['samples'] if s.get('warning')]
+        self.assertTrue(warnings)
+        warning_ids = set(self.warning_ids())
+        self.assertEqual({s['id'] for s in warnings}, warning_ids & {s['id'] for s in payload['samples']})
+        for sample in payload['samples']:
+            self.assertIsInstance(sample.get('warning'), bool)
+            if sample['warning']:
+                detail = sample['warning_detail']
+                self.assertIn('severity_label', detail)
+                self.assertIn('black_score', detail)
+                self.assertIn('nemerow_raw', detail)
+                self.assertIn('cluster_id', detail)
+        chosen = warnings[0]
+        preview = self.preview(chosen['id']).json()
+        self.assertEqual(preview['warning']['sample_id'], chosen['id'])
+        self.assertEqual(preview['warning']['time'], chosen['time'])
+        self.assertEqual(preview['warning']['coord'], chosen['coord'])
+        self.assertEqual(preview['warning']['values']['ammonia_nitrogen'], chosen['values']['ammonia_nitrogen'])
+        self.assertEqual(preview['warning']['values']['dissolved_oxygen'], chosen['values']['dissolved_oxygen'])
+        self.assertTrue(preview['warning']['is_warning'])
+
+
+if __name__ == '__main__':
+    unittest.main()
