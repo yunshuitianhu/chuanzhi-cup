@@ -411,3 +411,37 @@ test('手动编辑候选桩号显式发送 position_edited，服务端回传不�
     assert.match(bad.state.error,/不一致/)
   }finally{bad.done()}
 })
+
+test('清空手动编辑候选桩号恢复服务端自动重投影并重置确认',async()=>{
+  const calls=[]
+  const api={sourceComparison:async body=>{calls.push(body);return responseFor(body)}}
+  const s=store()
+  const view=await mount(api,s)
+  try{
+    const row=view.state.candidateRows.find(item=>item.candidate_id==='synthetic-a-test-position')
+    row.selected=true
+    view.state.onChainageInput(row,'150')
+    await settle()
+    assert.equal(row.chainageEdited,true)
+    assert.equal(row.chainage,'150')
+    Object.assign(view.state.form,{toleranceMgL:'0.05',toleranceBasis:'测试依据'})
+    view.state.form.confirmed=true
+    assert.equal(Object.keys(view.state.errors).length,0,JSON.stringify(view.state.errors))
+    view.state.onChainageInput(row,'')
+    await settle()
+    assert.equal(row.chainage,'')
+    assert.equal(row.chainageEdited,false)
+    assert.equal(row.needsReprojection,true)
+    assert.equal(view.state.form.confirmed,false)
+    assert.ok(view.state.errors.confirmed)
+    assert.equal(view.state.errors['candidate:synthetic-a-test-position'],undefined)
+    await view.state.run()
+    assert.equal(calls.length,0)
+    view.state.form.confirmed=true
+    await view.state.run()
+    assert.equal(calls.length,1)
+    assert.deepEqual(calls[0].candidates,[{candidate_id:'synthetic-a-test-position'}])
+    assert.ok(view.state.result)
+    assert.equal(view.state.result.scope.candidates[0].position_edited,false)
+  }finally{view.done()}
+})

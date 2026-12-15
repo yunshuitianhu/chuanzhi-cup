@@ -112,8 +112,9 @@ const errors=computed(()=>{
     out.toleranceMgL='请填写大于0的RMSE容限（mg/L）'
   if(form.toleranceBasis.trim().length<2)
     out.toleranceBasis='请填写容限依据（如何运行前确定，不能留空或只填空白）'
-  if(form.deltaToleranceMgL.trim()!==''){
-    const delta=Number(form.deltaToleranceMgL)
+  const deltaRaw=String(form.deltaToleranceMgL??'').trim()
+  if(deltaRaw!==''){
+    const delta=Number(deltaRaw)
     if(!Number.isFinite(delta)||delta<=0)out.deltaToleranceMgL='ΔRMSE判别容限须为大于0的数（mg/L），或留空'
   }
   const selected=candidateRows.value.filter(row=>row.selected)
@@ -227,7 +228,7 @@ function captureContext(){
     constituent:reference.value.constituent==='do'?'do':'ammonia',
     loadKg:Number(form.loadKg),sourceStartH:Number(form.sourceStartH),durationMin:Number(form.durationMin),
     toleranceMgL:Number(form.toleranceMgL),toleranceBasis:form.toleranceBasis.trim(),
-    deltaToleranceMgL:form.deltaToleranceMgL.trim()?Number(form.deltaToleranceMgL):null,
+    deltaToleranceMgL:String(form.deltaToleranceMgL??'').trim()?Number(form.deltaToleranceMgL):null,
     absoluteFitBasis:form.absoluteFitBasis.trim()||null,
     current:()=>!disposed&&!store.switchingProject&&workspace===store.workspaceRevision
       &&projectId===(store.projectState.current?.id??null)
@@ -309,6 +310,17 @@ function markChainageEdited(row){
   row.chainageEdited=true
   row.needsReprojection=false
 }
+function onChainageInput(row,value){
+  if(value===''||value===null||value===undefined){
+    row.chainage=''
+    row.chainageEdited=false
+    row.projectedChainage=null
+    row.needsReprojection=true
+    return
+  }
+  row.chainage=String(value)
+  markChainageEdited(row)
+}
 function fmt(value,digits=5){
   if(value===null||value===undefined||!Number.isFinite(Number(value)))return '—'
   return Number(Number(value).toPrecision(digits)).toString()
@@ -345,13 +357,13 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
           <span><strong>{{row.name}}</strong> · {{row.source_kind_label}}</span>
         </label>
         <span class="meta">阶段A参考线投影 {{fmt(row.projectedChainage,6)}} m · 距参考线 {{fmt(row.distance,3)}} m · 来源：{{row.source}}</span>
-        <span v-if="row.needsReprojection" class="warning">参考线/流向已修改：该候选旧投影桩号已失效，将由服务端按当前参考线重新投影；如需人工假设桩号请直接填写。</span>
+        <span v-if="row.needsReprojection" class="warning">该候选旧投影/手动桩号已失效，将由服务端按当前参考线重新投影；如需人工假设桩号请直接填写。</span>
         <span v-else-if="!row.chainageEdited&&row.eligibility.eligible" class="hint">未手动修改时，提交将省略桩号并由服务端按当前参考线重投影；直接填写则作为显式人工编辑桩号。</span>
         <span v-if="!row.eligibility.eligible" class="warning">不可自动纳入：{{row.eligibility.reason}}</span>
         <label v-if="row.eligibility.eligible" class="inline-field">模型对照桩号 m（留空=服务端重投影）
           <input :id="'cmp-candidate-'+row.candidate_id" type="number" step="any" min="0" v-model="row.chainage"
             :disabled="submitting" aria-label="候选对照桩号" placeholder="留空则由服务端按当前参考线重投影"
-            @input="markChainageEdited(row)" />
+            @input="onChainageInput(row, $event.target.value)" />
         </label>
         <p v-if="row.selected&&attempted&&errors['candidate:'+row.candidate_id]" role="alert" class="field-error">
           {{errors['candidate:'+row.candidate_id]}}
@@ -462,7 +474,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <p class="hint">基线：{{result.tolerance?.baseline_definition}}</p>
         <p class="hint">容限：{{result.tolerance?.mgL}} mg/L（{{result.tolerance?.basis}}）· 绝对拟合质量：{{result.tolerance?.absolute_fit_quality?.notice}}</p>
         <p class="hint">{{result.tolerance?.relative_error_difference?.notice}}</p>
-        <p class="hint">ΔRMSE 容限：{{result.tolerance?.relative_error_difference?.delta_tolerance_mgL ?? '未单独指定（仅报告ΔRMSE）'}} · 相对并列规则：{{result.grouping_rule}}</p>
+        <p class="hint">ΔRMSE 容限：{{result.tolerance?.relative_error_difference?.delta_tolerance_mgL ?? '未单独指定（仅报告ΔRMSE）'}} · 相对并列规则：{{result.grouping_rule_label || result.grouping_rule}}</p>
         <p v-if="result.relative_groups?.length" class="hint">相对并列分组：
           <span v-for="group in result.relative_groups" :key="group.group_id" class="reason">组{{group.group_id}}「{{group.labels.join('、')}}」RMSE差 {{fmt(group.rmse_spread_mgL)}} mg/L{{group.tied?'（组内并列）':''}}；</span>
         </p>
