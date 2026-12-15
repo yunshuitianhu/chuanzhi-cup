@@ -154,6 +154,18 @@ export interface AnalysisResults {
   black_spots: BlackSpots | null; cross_validation: JsonObject | null
   comprehensive: JsonObject | null; warnings: string[]
 }
+export interface SourceCandidatesRequest {
+  sample_id: number; project_id: string | null
+  analysis_revision: number; results_revision: number; candidates_csv?: string
+}
+export interface SourceCandidatesResponse {
+  version: string; synthetic: boolean; synthetic_notice: string | null
+  scope: { project_id: string|null; analysis_revision: number; results_revision: number;
+    data_version: string; alignment_fingerprint: string|null; warning: JsonObject }
+  sample_meta: JsonObject | null; data_identity: JsonObject; warning: JsonObject
+  warning_position: JsonObject; reference: JsonObject; model: JsonObject
+  missing: JsonObject[]; candidates: JsonObject[]; leads: JsonObject[]; notices: string[]
+}
 export interface RiverForm {
   river_name: string
   n_cross_sections: number

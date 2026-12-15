@@ -29,6 +29,29 @@ test('简易表格保留0与缺测，转义导入文本',async()=>{
  const html=await renderToString(app)
  assert.match(html,/>0<\/td>/);assert.match(html,/缺测/);assert.match(html,/&lt;unsafe&gt;/)
 })
+test('简易版第2步提供排查可能来源入口与显著仿真标识',async()=>{
+ globalThis.localStorage={getItem:()=>null,setItem:()=>{},removeItem:()=>{}}
+ globalThis.requestAnimationFrame=()=>0
+ globalThis.cancelAnimationFrame=()=>{}
+ const {default:C}=await server.ssrLoadModule('/src/components/simple/SimpleResults.vue')
+ const {useSessionStore}=await server.ssrLoadModule('/src/stores/session.js')
+ const pinia=createPinia(),store=useSessionStore(pinia)
+ store.ready=true
+ store.status={has_data:true,has_detection:true,detection_outdated:false,rows:10,black_spot_count:2,
+  analysis_revision:1,results_revision:0,data_identity:{kind:'synthetic'},
+  sample_meta:{id:'S04',data_kind:'synthetic'},time_range:['2026-01-01','2026-01-02']}
+ store.blackSpots={result:{'聚类热点数':1},cluster_fields:[]}
+ store.preview={columns:[],rows:[],total:0}
+ const app=createSSRApp(C);app.use(pinia)
+ const router=createRouter({history:createMemoryHistory(),routes:['/simple','/charts','/river','/tech'].map(path=>({path,component:{render:()=>null}}))})
+ await router.push('/simple');app.use(router)
+ const html=await renderToString(app)
+ assert.match(html,/排查可能来源/)
+ assert.match(html,/仿真示例数据/)
+ assert.match(html,/请选择预警采样记录/)
+ assert.match(html,/本次没有筛查预警点/)
+ assert.match(html,/操作指引/)
+})
 test('进入建议页不创建任务，明确人工确认与未实施身份',async()=>{
  const {default:C}=await server.ssrLoadModule('/src/components/simple/SimpleNextActions.vue')
  const app=createSSRApp(C);app.use(createPinia());app.component('RouterLink',{template:'<a><slot /></a>'})

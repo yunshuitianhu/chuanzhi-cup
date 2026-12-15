@@ -25,7 +25,11 @@ import { simulationTrailLayer } from '../utils/simulationTrailLayer'
 import AskContext from './AskContext.vue'
 
 const props = defineProps({simulation:{type:Object,default:null}, frameIndex:{type:Number,default:0}, focusSampleId:{type:Number,default:null}})
-const emit = defineEmits({availability:count=>Number.isInteger(count)&&count>=0})
+const emit = defineEmits({
+  availability:count=>Number.isInteger(count)&&count>=0,
+  select:sample=>sample===null || (!!sample && Number.isInteger(sample.id)),
+  warnings:list=>Array.isArray(list),
+})
 
 const store = useSessionStore()
 const el = ref(null)
@@ -269,6 +273,7 @@ function renderSelection() {
 async function load() {
   const version = ++loadVersion
   selectedId.value = null; nearbyIds.value = []
+  emit('warnings', [])
   if (props.simulation) { data.value=null;render(true);return }
   if (!store.status.has_data) { data.value = null; loading.value = false; render(); return }
   loading.value = true
@@ -277,6 +282,10 @@ async function load() {
     if (disposed || version !== loadVersion) return
     data.value = result
     emit('availability',result.samples?.length || 0)
+    emit('warnings', (result.samples || []).filter(sample => sample.warning).map(sample => ({
+      id: sample.id, time: sample.time || '', coord: sample.coord || null, grade: sample.grade || '',
+      severity: sample.warning_detail?.severity_label || '',
+    })))
     render(true)
     focusEvidence()
   } catch (e) {
@@ -297,6 +306,7 @@ onBeforeUnmount(() => {
 watch(() => [store.status.has_data, store.status.black_spot_count, store.status.analysis_revision, store.status.detection_algorithm_version, store.status.results_revision], load)
 watch([showHeat, showClusters, showTop5, showTrack, heatRadius, heatOpacity], () => render())
 watch(selectedId,renderSelection)
+watch(selectedId,id=>emit('select',id===null?null:(data.value?.samples?.find(sample=>sample.id===id)||null)))
 function focusEvidence() {
   const sample=data.value?.samples?.find(s=>s.id===props.focusSampleId)
   selectedId.value=sample?.id??null

@@ -308,6 +308,9 @@ export const api = {
   multiSource: (payload) => request('/trace/multi-source', { method: 'POST', body: payload || {} }),
   /** @param {number} lat @param {number} lon */
   reverseGeocode: (lat, lon) => request(`/trace/reverse-geocode?lat=${lat}&lon=${lon}`),
+  /** 阶段A只读候选预览：不保存、不联网、不触发模型或AI。 */
+  /** @param {import('../types/contracts').SourceCandidatesRequest} body @param {AbortSignal} [signal] @returns {Promise<import('../types/contracts').SourceCandidatesResponse>} */
+  sourceCandidates: (body, signal) => request('/trace/source-candidates', { method:'POST', body, signal }),
 
   // ---- RAG ----
   ragStatus: () => request('/rag/status'),
