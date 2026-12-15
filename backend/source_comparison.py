@@ -45,6 +45,7 @@ class CandidateChoice(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
     candidate_id: str = Field(min_length=1, max_length=100)
     chainage_m: FiniteFloat | None = Field(None, ge=0, le=100000)
+    position_edited: bool = False
 
 
 class SourceComparisonRequest(BaseModel):
@@ -235,7 +236,8 @@ def _evidence_block(aligned, config, model_meta):
         'grid_digest': model_meta.get('grid_digest'),
         'grid_nodes': model_meta.get('grid_nodes'),
         'time_grid_digest': model_meta.get('time_grid_digest'),
-        'comparison_metrics': summary.get('comparison'),
+        'comparison_metrics': None,
+        'comparison_metrics_status': 'to_be_recomputed_from_effective_assumptions',
     }
 
 
@@ -263,11 +265,13 @@ def _tolerance_block(request):
             'tolerance_mgL': float(request.tolerance_mgL),
             'delta_tolerance_mgL': (float(request.delta_tolerance_mgL)
                                     if request.delta_tolerance_mgL is not None else None),
-            'delta_tolerance_status': ('user_specified_delta_tolerance' if request.delta_tolerance_mgL is not None
+            'delta_tolerance_status': ('user_specified_delta_tolerance_applied_to_relative_tie_grouping'
+                                       if request.delta_tolerance_mgL is not None
                                        else 'not_separately_specified_report_delta_rmse_only'),
             'basis': request.tolerance_basis,
-            'notice': ('容限用于同批观测、同一模型条件下的情景相对比较与判别，'
-                       '不是统计显著性、概率、置信度或责任阈值，也不等同于绝对拟合质量结论。'),
+            'notice': ('用户 RMSE 容限用于同批观测、同一模型条件下的情景相对比较；'
+                       '若提供 ΔRMSE 判别容限，则对容限内情景按相邻 RMSE 差值 <= ΔRMSE 容限分组判定并列/可区分，'
+                       '并同时报告绝对 RMSE；不是统计显著性、概率、置信度或责任阈值，也不等同于绝对拟合质量结论。'),
         },
         'absolute_fit_quality': {
             'basis_provided': bool(absolute_basis),
@@ -431,11 +435,45 @@ def _annotate_scenarios(comparison_scenarios, candidate_snapshots):
     return scenarios
 
 
+def _compatible_summaries(items):
+    return [
+        {'label': s['label'], 'role': s['role'], 'candidate_id': s['candidate_id'],
+         'candidate_name': s['candidate_name'], 'rmse_mgL': s['rmse_mgL'], 'within': True}
+        for s in items
+    ]
+
+
 def _assess_outcome(scenarios, tolerance):
     compatible = [s for s in scenarios if s['within']]
     compatible_labels = [s['label'] for s in compatible]
     baseline_retained = any(s['role'] == 'baseline' and s['within'] for s in scenarios)
+    delta = tolerance['relative_error_difference'].get('delta_tolerance_mgL')
     absolute = tolerance['absolute_fit_basis_recorded']
+    groups = []
+    if compatible:
+        if delta is not None:
+            ordered = sorted(enumerate(compatible), key=lambda pair: (float(pair[1]['rmse_mgL']), pair[0]))
+            raw_groups = []
+            for index, item in ordered:
+                if (not raw_groups
+                        or abs(float(item['rmse_mgL']) - float(raw_groups[-1][-1][1]['rmse_mgL']))
+                           > float(delta) + 1e-12):
+                    raw_groups.append([(index, item)])
+                else:
+                    raw_groups[-1].append((index, item))
+            raw_groups.sort(key=lambda group: min(index for index, _ in group))
+            grouping_rule = 'delta_rmse_tolerance_pairwise'
+            for group in raw_groups:
+                items = [item for _, item in sorted(group, key=lambda pair: pair[0])]
+                groups.append(_group_record(items, True))
+        else:
+            grouping_rule = 'delta_tolerance_not_specified_all_within_grouped'
+            groups = [_group_record(compatible, False)]
+    else:
+        grouping_rule = 'delta_rmse_tolerance_pairwise' if delta is not None else 'delta_tolerance_not_specified'
+    for index, group in enumerate(groups, 1):
+        group['group_id'] = index
+    tied_in_groups = any(group['tied'] for group in groups)
     if not compatible:
         return {
             'status': 'incompatible',
@@ -446,66 +484,101 @@ def _assess_outcome(scenarios, tolerance):
             'tied': False,
             'compatible_labels': [],
             'compatible_scenarios': [],
+            'relative_groups': [],
+            'grouping_rule': grouping_rule,
             'assessment_scope': tolerance['assessment_scope'],
             'conclusion': ('所有情景均超出用户设定容限，证据不足；请复核背景浓度、负荷、时钟、流量与模型条件；'
                            '不按最小 RMSE 选择来源，也不给出责任或概率。'),
         }
-    if len(compatible) > 1:
-        baseline_retained = '零负荷' in compatible_labels
-        suffix = '；零负荷同样可解释，保留无新增源假设。' if baseline_retained else '。'
+    if len(compatible) == 1:
+        only = compatible[0]
+        if only['role'] == 'baseline':
+            return {
+                'status': 'baseline_only',
+                'outcome': 'baseline_retained',
+                'evidence_status': 'baseline_within_tolerance',
+                'evidence_insufficient': False,
+                'baseline_retained': True,
+                'tied': False,
+                'compatible_labels': compatible_labels,
+                'compatible_scenarios': _compatible_summaries(compatible),
+                'relative_groups': groups,
+                'grouping_rule': grouping_rule,
+                'assessment_scope': tolerance['assessment_scope'],
+                'conclusion': ('仅零负荷在用户设定容限内：保留无新增源假设；'
+                               '不能据此排除其他排放或时段，也不给出责任或概率。'),
+            }
+        scope_note = ('；已记录用户声明的绝对拟合依据，但系统不自动判定绝对拟合相容性'
+                      if absolute else '；未提供观测误差估计或绝对拟合依据，仅报告相对误差结果')
         return {
-            'status': 'ambiguous',
-            'outcome': 'multiple_compatible',
-            'evidence_status': 'indistinguishable',
+            'status': 'single_compatible',
+            'outcome': 'single_within_tolerance',
+            'evidence_status': 'relative_within_tolerance',
             'evidence_insufficient': False,
-            'baseline_retained': baseline_retained,
-            'tied': True,
-            'compatible_labels': compatible_labels,
-            'compatible_scenarios': [
-                {'label': s['label'], 'role': s['role'], 'candidate_id': s['candidate_id'],
-                 'candidate_name': s['candidate_name'], 'rmse_mgL': s['rmse_mgL'], 'within': True}
-                for s in compatible
-            ],
-            'assessment_scope': tolerance['assessment_scope'],
-            'conclusion': ('多个情景在用户设定容限内，现有观测无法区分，并列显示；'
-                           '不排序选出首选，不给出来源概率或责任。' + suffix),
-        }
-    only = compatible[0]
-    if only['role'] == 'baseline':
-        return {
-            'status': 'baseline_only',
-            'outcome': 'baseline_retained',
-            'evidence_status': 'baseline_within_tolerance',
-            'evidence_insufficient': False,
-            'baseline_retained': True,
+            'baseline_retained': False,
             'tied': False,
             'compatible_labels': compatible_labels,
-            'compatible_scenarios': [
-                {'label': only['label'], 'role': only['role'], 'candidate_id': None,
-                 'candidate_name': None, 'rmse_mgL': only['rmse_mgL'], 'within': True}
-            ],
+            'compatible_scenarios': _compatible_summaries(compatible),
+            'relative_groups': groups,
+            'grouping_rule': grouping_rule,
             'assessment_scope': tolerance['assessment_scope'],
-            'conclusion': ('仅零负荷在用户设定容限内：保留无新增源假设；'
-                           '不能据此排除其他排放或时段，也不给出责任或概率。'),
+            'conclusion': (f'仅{only["label"]}在用户设定容限内（相对比较{scope_note}）；'
+                           '需独立时段或上下游同步采样复核，不构成来源认定、责任或概率。'),
         }
-    scope_note = '；已记录用户声明的绝对拟合依据，但系统不自动判定绝对拟合相容性' if absolute else '；未提供观测误差估计或绝对拟合依据，仅报告相对误差结果'
+    if delta is not None and len(groups) > 1:
+        conclusion = (f'用户设定RMSE容限内有 {len(compatible)} 个情景；按ΔRMSE判别容限分为 {len(groups)} 组，'
+                      '组间相对差异超出判别容限，组内按该容限并列。不按最低 RMSE 选择来源，'
+                      '仍需独立时段或上下游同步采样复核，不给出责任或概率。')
+        if baseline_retained:
+            conclusion += '零负荷在用户设定RMSE容限内，保留无新增源假设。'
+        if not absolute:
+            conclusion += '未提供观测误差估计或绝对拟合依据，仅报告相对比较结果。'
+        return {
+            'status': 'distinguishable_groups',
+            'outcome': 'relative_groups_distinguishable',
+            'evidence_status': 'relative_distinguishable_groups',
+            'evidence_insufficient': False,
+            'baseline_retained': baseline_retained,
+            'tied': tied_in_groups,
+            'compatible_labels': compatible_labels,
+            'compatible_scenarios': _compatible_summaries(compatible),
+            'relative_groups': groups,
+            'grouping_rule': grouping_rule,
+            'assessment_scope': tolerance['assessment_scope'],
+            'conclusion': conclusion,
+        }
+    suffix = '；零负荷同样可解释，保留无新增源假设。' if baseline_retained else '。'
     return {
-        'status': 'single_compatible',
-        'outcome': 'single_within_tolerance',
-        'evidence_status': 'relative_within_tolerance',
+        'status': 'ambiguous',
+        'outcome': 'multiple_compatible',
+        'evidence_status': 'indistinguishable',
         'evidence_insufficient': False,
-        'baseline_retained': False,
-        'tied': False,
+        'baseline_retained': baseline_retained,
+        'tied': True,
         'compatible_labels': compatible_labels,
-        'compatible_scenarios': [
-            {'label': only['label'], 'role': only['role'], 'candidate_id': only['candidate_id'],
-             'candidate_name': only['candidate_name'], 'rmse_mgL': only['rmse_mgL'], 'within': True}
-        ],
+        'compatible_scenarios': _compatible_summaries(compatible),
+        'relative_groups': groups,
+        'grouping_rule': grouping_rule,
         'assessment_scope': tolerance['assessment_scope'],
-        'conclusion': (f'仅{only["label"]}在用户设定容限内（相对比较{scope_note}）；'
-                       '需独立时段或上下游同步采样复核，不构成来源认定、责任或概率。'),
+        'conclusion': ('多个情景在用户设定容限内且处于同一相对并列组，现有观测无法区分，并列显示；'
+                       '不排序选出首选，不给出来源概率或责任。' + suffix),
     }
 
+
+def _group_record(items, delta_applied):
+    rmse = [float(item['rmse_mgL']) for item in items]
+    return {
+        'labels': [item['label'] for item in items],
+        'roles': [item['role'] for item in items],
+        'candidate_ids': [item['candidate_id'] for item in items if item.get('candidate_id')],
+        'tied': len(items) > 1,
+        'contains_baseline': any(item['role'] == 'baseline' for item in items),
+        'rmse_min_mgL': min(rmse),
+        'rmse_max_mgL': max(rmse),
+        'rmse_spread_mgL': max(rmse) - min(rmse),
+        'rule': ('pairwise_abs_rmse_difference_within_delta_tolerance' if delta_applied
+                 else 'delta_tolerance_not_specified_all_within_grouped'),
+    }
 
 def _common_result(preview, config, stored_fp, effective_fp, alignment_source,
                    candidate_snapshots, model_meta, evidence, tolerance, request,
@@ -611,7 +684,9 @@ def _common_result(preview, config, stored_fp, effective_fp, alignment_source,
             'candidate_input_digest': preview['scope']['candidate_input_digest'],
             'warning': preview['scope']['warning'],
             'candidates': [{'candidate_id': c['candidate_id'],
-                            'requested_chainage_m': c['requested_chainage_m']}
+                            'requested_chainage_m': c['requested_chainage_m'],
+                            'projected_chainage_m': c['projected_chainage_m'],
+                            'position_edited': c['position_edited']}
                            for c in candidate_snapshots],
             'alignment_source': alignment_source,
             'load_kg': float(effective_load),
@@ -671,16 +746,22 @@ def run_source_comparison(session, request):
             preview['scope']['candidate_input_digest'] != request.candidate_input_digest):
         raise HTTPException(409, '补充候选CSV输入已变化，请重新查看候选清单。')
 
+    stored_norm = None
+    if isinstance(stored_alignment, dict) and stored_alignment:
+        try:
+            stored_norm = AlignmentRequest.model_validate(stored_alignment).model_dump(mode='json')
+        except (ValidationError, TypeError, ValueError):
+            stored_norm = None
     if request.alignment is not None:
         config = request.alignment.model_dump(mode='json')
-        alignment_source = 'request_override'
+        alignment_source = ('stored_alignment' if stored_norm is not None and stored_norm == config
+                            else 'request_override')
     else:
         if not isinstance(stored_alignment, dict) or not stored_alignment:
             raise HTTPException(409, '缺少已确认的参考线/流向与时间原点，请先在河道页配置并确认参考线。')
-        try:
-            config = AlignmentRequest.model_validate(stored_alignment).model_dump(mode='json')
-        except (ValidationError, TypeError, ValueError) as exc:
-            raise HTTPException(409, '已保存的参考线未确认流向/时间原点或格式无效，请先在河道页重新核对并保存。') from exc
+        if stored_norm is None:
+            raise HTTPException(409, '已保存的参考线未确认流向/时间原点或格式无效，请先在河道页重新核对并保存。')
+        config = stored_norm
         alignment_source = 'stored_alignment'
     alignment_ctx = _alignment_context(config)
     effective_fp = _digest({'alignment': config})
@@ -752,7 +833,12 @@ def run_source_comparison(session, request):
         projected_chainage = float(projected['chainage_m'])
         if choice.chainage_m is not None:
             requested_chainage = float(choice.chainage_m)
-            position_edited = abs(requested_chainage - projected_chainage) > 1e-6
+            differs = abs(requested_chainage - projected_chainage) > 1e-6
+            if differs and choice.position_edited is not True:
+                raise HTTPException(
+                    422, f'候选「{name}」的桩号与当前参考线投影不一致，但未显式标记为人工编辑；'
+                         '参考线/流向变化后请重新投影或明确确认编辑桩号。')
+            position_edited = bool(differs or choice.position_edited)
         else:
             requested_chainage = projected_chainage
             position_edited = False
@@ -863,6 +949,8 @@ def run_source_comparison(session, request):
     except ValueError as exc:
         message = str(exc)
         if '至少需要三条有效配准记录' in message:
+            evidence['comparison_metrics'] = None
+            evidence['comparison_metrics_status'] = 'not_computed_insufficient_matched'
             base = _common_result(*common_args)
             base['quality_control'] = deepcopy(quality)
             result = {
@@ -916,6 +1004,20 @@ def run_source_comparison(session, request):
             if request.delta_tolerance_mgL is not None:
                 scenario['delta_within_tolerance'] = (
                     abs(scenario['delta_rmse_vs_baseline_mgL']) <= float(request.delta_tolerance_mgL))
+        current_fit = comparison.get('current_fit_metrics') or {}
+        evidence['comparison_metrics'] = {
+            'source': 'effective_scenario_current_source',
+            'rmse_mgL': float(scenarios[1]['rmse_mgL']),
+            'mae_mgL': current_fit.get('mae_mgL'),
+            'bias_mgL': current_fit.get('bias_mgL'),
+            'matched_n': evidence['matched'],
+            'assumptions': {
+                'load_kg': float(effective_load), 'source_start_h': float(effective_start),
+                'duration_min': float(effective_duration), 'simulation_hours': float(simulation_hours),
+            },
+            'notice': '按本次确认的负荷/时段假设与同一固定观测集合重算当前源指标；不复用旧模型缓存指标。',
+        }
+        evidence['comparison_metrics_status'] = 'effective_assumptions_recomputed'
         outcome = _assess_outcome(scenarios, tolerance)
         base = _common_result(*common_args)
         base['quality_control'] = deepcopy(quality)

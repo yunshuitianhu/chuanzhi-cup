@@ -119,8 +119,8 @@ class SourceComparisonStageBTests(unittest.TestCase):
         if candidates is None:
             ids = [candidate['candidate_id'] for candidate in preview['candidates'][:2]]
             candidates = [
-                {'candidate_id': ids[0], 'chainage_m': 90.},
-                {'candidate_id': ids[1], 'chainage_m': 150.},
+                {'candidate_id': ids[0], 'chainage_m': 90., 'position_edited': True},
+                {'candidate_id': ids[1], 'chainage_m': 150., 'position_edited': True},
             ]
         body = {
             'sample_id': self.warning_id,
@@ -330,7 +330,7 @@ class SourceComparisonStageBTests(unittest.TestCase):
         forged = {**self.comparison_body(preview), 'scenarios': [{'label': '伪造', 'rmse_mgL': 0}]}
         self.assertEqual(self.client.post('/api/trace/source-comparison', headers=self.headers, json=forged).status_code, 422)
         # Unknown/lead candidate IDs cannot be injected.
-        bad_candidate = self.comparison_body(preview, candidates=[{'candidate_id': 'lead-1', 'chainage_m': 90.}])
+        bad_candidate = self.comparison_body(preview, candidates=[{'candidate_id': 'lead-1', 'chainage_m': 90., 'position_edited': True}])
         response = self.client.post('/api/trace/source-comparison', headers=self.headers, json=bad_candidate)
         self.assertEqual(response.status_code, 422, response.text)
         # A new comparison replaces the latest token; old scenario card is expired.
@@ -449,17 +449,93 @@ class SourceComparisonStageBTests(unittest.TestCase):
         self.assertEqual(model.wq_result.params['source_start_h'], params_before['source_start_h'])
         self.assertEqual(self.session.river_ui['alignment'], stored_alignment_before)
         self.assertEqual(self.session.results_revision, revision_before)
-        # Reversing the editable reference path (flow direction) is a validated request snapshot,
-        # not a silent change to the stored alignment.
+        # Evidence metrics are recomputed under effective assumptions, not reused from old model.
+        effective_metrics = edited['evidence']['comparison_metrics']
+        self.assertEqual(effective_metrics['source'], 'effective_scenario_current_source')
+        self.assertEqual(effective_metrics['rmse_mgL'], edited['scenarios'][1]['rmse_mgL'])
+        self.assertNotEqual(effective_metrics['rmse_mgL'], original_current_rmse)
+        self.assertEqual(effective_metrics['assumptions']['load_kg'], 1.0)
+        self.assertEqual(effective_metrics['assumptions']['source_start_h'], 0.0)
+        self.assertEqual(effective_metrics['assumptions']['duration_min'], 5.0)
+        self.assertEqual(edited['evidence']['comparison_metrics_status'],
+                         'effective_assumptions_recomputed')
+        # Identical alignment payload is recorded as stored_alignment, not a fake override.
+        same_alignment = self.compare(preview, tolerance_mgL=.05,
+                                      alignment=alignment_config())
+        self.assertEqual(same_alignment['reference']['alignment_source'], 'stored_alignment')
+        # Reversing the editable reference path without sending old chainage must reproject candidates.
+        original_projected = [
+            c['chainage_conversion']['value_m'] for c in preview['candidates'][:2]]
         reversed_path = list(reversed(edited_alignment['reference_path']))
+        ids = [c['candidate_id'] for c in preview['candidates'][:2]]
         reversed_result = self.compare(
             preview, tolerance_mgL=.05, tolerance_basis='反向流向测试预设',
+            candidates=[{'candidate_id': ids[0]}, {'candidate_id': ids[1]}],
             alignment=alignment_config(path=reversed_path,
                                        reference_note='阶段B浏览器反向流向测试'))
         self.assertEqual(reversed_result['reference']['alignment_source'], 'request_override')
         self.assertEqual(reversed_result['reference']['config']['reference_path'], reversed_path)
+        for idx, candidate in enumerate(reversed_result['assumptions']['candidates']):
+            self.assertIs(candidate['position_edited'], False)
+            self.assertEqual(candidate['requested_chainage_m'], candidate['projected_chainage_m'])
+            self.assertNotAlmostEqual(candidate['projected_chainage_m'], original_projected[idx], places=3)
+        # Sending a chainage that disagrees with current projection without explicit edit flag is rejected.
+        unmarked = self.comparison_body(preview, candidates=[
+            {'candidate_id': ids[0], 'chainage_m': 90.}])
+        unmarked_response = self.client.post('/api/trace/source-comparison',
+                                             headers=self.headers, json=unmarked)
+        self.assertEqual(unmarked_response.status_code, 422, unmarked_response.text)
+        self.assertIn('人工编辑', unmarked_response.json()['detail'])
         self.assertEqual(self.session.river_ui['alignment'], stored_alignment_before)
         self.assertEqual(self.session.results_revision, revision_before)
+
+    def test_delta_rmse_tolerance_controls_relative_tie_boundaries_and_zero_baseline(self):
+        self.build_analytic_session(source=300.)
+        preview = self.preview()
+        base = self.compare(preview, tolerance_mgL=100.)
+        self.assertEqual(base['status'], 'ambiguous')
+        self.assertTrue(base['tied'])
+        self.assertEqual(len(base['relative_groups']), 1)
+        values = sorted(s['rmse_mgL'] for s in base['scenarios'])
+        max_gap = max(values[i + 1] - values[i] for i in range(len(values) - 1))
+        # Equality boundary: largest adjacent RMSE gap equals delta tolerance -> one tied group.
+        at_equal = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=max_gap)
+        self.assertEqual(at_equal['outcome'], 'multiple_compatible')
+        self.assertTrue(at_equal['tied'])
+        self.assertEqual(len(at_equal['relative_groups']), 1)
+        self.assertEqual(at_equal['grouping_rule'], 'delta_rmse_tolerance_pairwise')
+        # Just below the gap: multiple distinguishable relative groups, no min-RMSE pick.
+        below = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=max_gap - 1e-4)
+        self.assertEqual(below['status'], 'distinguishable_groups')
+        self.assertEqual(below['outcome'], 'relative_groups_distinguishable')
+        self.assertGreater(len(below['relative_groups']), 1)
+        self.assertTrue(below['baseline_retained'])
+        self.assertIn('零负荷', below['compatible_labels'])
+        self.assertEqual(below['assessment_scope'], 'relative_only')
+        self.assertFalse(below['absolute_fit_assessed'])
+        self.assertNotIn('preferred', below)
+        # Just above the gap: one tied group again.
+        above = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=max_gap + 1e-4)
+        self.assertEqual(above['outcome'], 'multiple_compatible')
+        self.assertTrue(above['tied'])
+        self.assertEqual(len(above['relative_groups']), 1)
+        # Zero-load near tie with only zero-load/current within user RMSE tolerance.
+        partial = self.compare(preview, tolerance_mgL=.05)
+        zero_rmse = partial['scenarios'][0]['rmse_mgL']
+        current_rmse = partial['scenarios'][1]['rmse_mgL']
+        diff = abs(zero_rmse - current_rmse)
+        zero_tied = self.compare(preview, tolerance_mgL=.05, delta_tolerance_mgL=diff)
+        self.assertEqual(zero_tied['status'], 'ambiguous')
+        self.assertTrue(zero_tied['tied'])
+        self.assertTrue(zero_tied['baseline_retained'])
+        self.assertEqual(zero_tied['compatible_labels'], ['零负荷', '当前源'])
+        self.assertFalse(zero_tied['absolute_fit_assessed'])
+        self.assertEqual(zero_tied['assessment_scope'], 'relative_only')
+        zero_split = self.compare(preview, tolerance_mgL=.05, delta_tolerance_mgL=diff - 1e-4)
+        self.assertEqual(zero_split['outcome'], 'relative_groups_distinguishable')
+        self.assertTrue(zero_split['baseline_retained'])
+        self.assertFalse(zero_split['tied'])
+        self.assertEqual(len(zero_split['relative_groups']), 2)
 
     def test_b7_validation_missing_fields_and_near_branch_candidates(self):
         model = self.build_analytic_session(source=90., synthetic=False)
@@ -481,31 +557,31 @@ class SourceComparisonStageBTests(unittest.TestCase):
         main = candidates['主槽候选']
         response = self.client.post('/api/trace/source-comparison', headers=self.headers,
             json=self.comparison_body(preview, candidates=[
-                {'candidate_id': main['candidate_id'], 'chainage_m': 120.}],
+                {'candidate_id': main['candidate_id'], 'chainage_m': 120., 'position_edited': True}],
                 tolerance_mgL=.5, tolerance_basis='单元测试预设容限', **csv_fields))
         self.assertEqual(response.status_code, 200, response.text)
         # Near-branch/off-main-corridor candidate cannot be automatically included.
         near = candidates['近距支流点']
         near_body = self.comparison_body(preview, candidates=[
-            {'candidate_id': near['candidate_id'], 'chainage_m': 90.}], **csv_fields)
+            {'candidate_id': near['candidate_id'], 'chainage_m': 90., 'position_edited': True}], **csv_fields)
         near_resp = self.client.post('/api/trace/source-comparison', headers=self.headers, json=near_body)
         self.assertEqual(near_resp.status_code, 422, near_resp.text)
         self.assertIn('同河段', near_resp.json()['detail'])
         far = candidates['外点']
         far_body = self.comparison_body(preview, candidates=[
-            {'candidate_id': far['candidate_id'], 'chainage_m': 90.}], **csv_fields)
+            {'candidate_id': far['candidate_id'], 'chainage_m': 90., 'position_edited': True}], **csv_fields)
         far_resp = self.client.post('/api/trace/source-comparison', headers=self.headers, json=far_body)
         self.assertEqual(far_resp.status_code, 422, far_resp.text)
         unconfirmed = candidates['未确认候选']
         unconfirmed_body = self.comparison_body(preview, candidates=[
-            {'candidate_id': unconfirmed['candidate_id'], 'chainage_m': 130.}], **csv_fields)
+            {'candidate_id': unconfirmed['candidate_id'], 'chainage_m': 130., 'position_edited': True}], **csv_fields)
         unconfirmed_resp = self.client.post('/api/trace/source-comparison',
                                             headers=self.headers, json=unconfirmed_body)
         self.assertEqual(unconfirmed_resp.status_code, 422, unconfirmed_resp.text)
         self.assertIn('未人工确认', unconfirmed_resp.json()['detail'])
         # Strict request validation: missing/blank tolerance basis, unconfirmed, over-limit candidates.
         base_body = self.comparison_body(preview, candidates=[
-            {'candidate_id': main['candidate_id'], 'chainage_m': 120.}], **csv_fields)
+            {'candidate_id': main['candidate_id'], 'chainage_m': 120., 'position_edited': True}], **csv_fields)
         for change in ({'tolerance_basis': '   '}, {'confirmed': False}, {'tolerance_mgL': 0},
                        {'load_kg': 0}, {'source_start_h': .5},
                        {'candidates': [{'candidate_id': main['candidate_id']}] * 4}):
@@ -579,8 +655,8 @@ class SourceComparisonStageBTests(unittest.TestCase):
         ammonia_before = model.wq_result.ammonia.copy()
         ids = [c['candidate_id'] for c in preview['candidates']]
         body = self.comparison_body(preview, candidates=[
-            {'candidate_id': ids[0], 'chainage_m': 120.},
-            {'candidate_id': ids[1], 'chainage_m': 450.},
+            {'candidate_id': ids[0], 'chainage_m': 120., 'position_edited': True},
+            {'candidate_id': ids[1], 'chainage_m': 450., 'position_edited': True},
         ], tolerance_mgL=100., tolerance_basis='S04 受控演示预设宽容限（仅测试相对比较）')
         with patch('requests.get', side_effect=AssertionError('external HTTP forbidden')), \
              patch('requests.Session.request', side_effect=AssertionError('external HTTP forbidden')), \

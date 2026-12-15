@@ -101,6 +101,13 @@ def compare(session, request, *, aligned=None, load_kg=None, source_start_h=None
     current_predicted = (predict(positions[0], effective_load) if overridden
                          else np.array([r['simulated_mgL'] for r in rows]))
     record('当前源', current_predicted, positions[0], nodes[0])
+    current_residual = current_predicted - measured
+    current_fit_metrics = {
+        'rmse_mgL': float(np.sqrt(np.mean(current_residual ** 2))),
+        'mae_mgL': float(np.mean(abs(current_residual))),
+        'bias_mgL': float(np.mean(current_residual)),
+        'matched': len(rows),
+    }
     for i, x in enumerate(request.alternatives_m, 1):
         record(f'备选{i}', predict(x, effective_load), x, nodes[i])
     compatible = [s['label'] for s in scenarios if s['within']]
@@ -122,4 +129,5 @@ def compare(session, request, *, aligned=None, load_kg=None, source_start_h=None
         contrast.update(spread_mgL=float(spread[index]), values=[
             dict(label=scenarios[i]['label'], mgL=float(predictions[i][index])) for i in selected])
     return dict(scenarios=scenarios, verdict=verdict, contrast=contrast, matched=len(rows), constituent=metric,
-                tolerance_mgL=request.tolerance_mgL, load_kg=effective_load, **fixed)
+                tolerance_mgL=request.tolerance_mgL, load_kg=effective_load,
+                current_fit_metrics=current_fit_metrics, **fixed)
