@@ -174,6 +174,17 @@ class QuestionContextTests(unittest.TestCase):
             self.assertEqual(self.client.get('/api/agent/context/'+card['id'],headers=self.h).status_code,409)
         finally:self.s.operation_lock.release()
 
+    def test_context_read_holds_lock_in_handler_and_releases_before_return(self):
+        card=self.create(sample_id=0)
+        from backend.routers.agent import selected_context
+        seen=[]
+        def fake(session, ident):
+            seen.append(session.operation_lock.locked()); return {'id':ident}
+        with patch('backend.routers.agent.public_context', side_effect=fake):
+            value=selected_context(card['id'], session=self.s)
+        self.assertEqual(seen,[True]); self.assertFalse(self.s.operation_lock.locked())
+        self.assertEqual(value,{'id':card['id']})
+
     def test_saved_history_keeps_display_card_without_restoring_context_authority(self):
         from backend.project_codec import dump_project,load_project
         from backend.projects import apply_snapshot

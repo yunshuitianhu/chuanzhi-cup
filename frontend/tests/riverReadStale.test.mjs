@@ -43,7 +43,7 @@ async function mount(component,api,store){
 
 function store(){
   return reactive({ready:true,loading:false,chatRunning:false,switchingProject:false,workspaceRevision:1,
-    projectState:{current:{id:'project-a'}},questionContext:null,investigations:[],
+    projectState:{current:{id:'project-a'}},questionContext:null,investigations:[],refreshStatus:async()=>{},
     status:{has_data:true,analysis_revision:1,results_revision:1}})
 }
 
@@ -99,6 +99,113 @@ test('配准迟到旧项目失败在切换后不写入错误提示',async()=>{
     second.resolve({config:null,summary:{matched:0,records:0,excluded:0,notice:'新'}})
     await settle()
     assert.equal(view.state.error,'')
+  }finally{view.done()}
+})
+
+test('保存配准等待读取时提示、保留输入、防重复提交且只写一次',async()=>{
+  const s=store()
+  const pendingSave=deferred()
+  let saveCalls=0,captured=null,waitingCalls=0
+  const api={
+    cruiseAudit:async()=>({records:5,first_time:'2026-01-01T00:00:00+00:00'}),
+    cruiseAlignment:async()=>({config:null,summary:{matched:0,records:0,excluded:0,notice:'n'}}),
+    setCruiseAlignment:(payload,signal,onWaiting)=>{
+      saveCalls++;captured={payload,signal}
+      if(onWaiting){waitingCalls++;onWaiting()}
+      return pendingSave.promise
+    },
+  }
+  const view=await mount('CruiseAlignment.vue',api,s)
+  try{
+    await settle()
+    view.state.path='[[0,0],[0,1]]'
+    view.state.note='受控参考线'
+    view.state.origin='2026-01-01T00:00:00+00:00'
+    view.state.confirmed=true
+    const first=view.state.run()
+    const duplicate=view.state.run()
+    await settle()
+    assert.equal(saveCalls,1)
+    assert.equal(waitingCalls,1)
+    assert.equal(view.state.saveWaiting,true)
+    assert.equal(view.state.saving,true)
+    assert.equal(view.state.error,'')
+    assert.equal(view.state.path,'[[0,0],[0,1]]')
+    assert.equal(view.state.note,'受控参考线')
+    assert.equal(view.state.confirmed,true)
+    pendingSave.resolve({config:{reference_path:[[0,0],[0,1]]},summary:{matched:2,records:5,excluded:3,notice:'n'}})
+    await first;await duplicate;await settle()
+    assert.equal(saveCalls,1)
+    assert.equal(view.state.saveWaiting,false)
+    assert.equal(view.state.saving,false)
+    assert.equal(view.state.result.summary.matched,2)
+    assert.equal(view.state.path,'[[0,0],[0,1]]')
+    assert.equal(view.state.note,'受控参考线')
+  }finally{view.done()}
+})
+
+test('切项目时等待中的配准保存被取消且不写入旧结果',async()=>{
+  const s=store()
+  const pendingSave=deferred(),secondLoad=deferred()
+  let saveCalls=0,loadCalls=0,signal=null
+  const api={
+    cruiseAudit:async()=>({records:5,first_time:'2026-01-01T00:00:00+00:00'}),
+    cruiseAlignment:async()=>{
+      loadCalls++
+      return loadCalls===1?{config:null,summary:{matched:0,records:0,excluded:0,notice:'n'}}:secondLoad.promise
+    },
+    setCruiseAlignment:(payload,valueSignal,onWaiting)=>{
+      saveCalls++;signal=valueSignal;onWaiting?.();return pendingSave.promise
+    },
+  }
+  const view=await mount('CruiseAlignment.vue',api,s)
+  try{
+    await settle()
+    view.state.path='[[0,0],[0,1]]';view.state.note='受控参考线'
+    view.state.origin='2026-01-01T00:00:00+00:00';view.state.confirmed=true
+    const pending=view.state.run()
+    await settle()
+    assert.equal(saveCalls,1)
+    assert.equal(view.state.saveWaiting,true)
+    s.workspaceRevision=2
+    await settle()
+    assert.equal(signal.aborted,true)
+    assert.equal(view.state.saveWaiting,false)
+    assert.equal(view.state.saving,false)
+    pendingSave.resolve({config:{reference_path:[[0,0],[0,1]]},summary:{matched:9,records:9,excluded:0,notice:'old'}})
+    await pending;await settle()
+    assert.equal(view.state.result,null)
+    assert.equal(view.state.error,'')
+  }finally{view.done()}
+})
+
+test('配准保存遇会话忙不自动重试并提示等待保留输入',async()=>{
+  const s=store()
+  let saveCalls=0
+  const api={
+    cruiseAudit:async()=>({records:5,first_time:'2026-01-01T00:00:00+00:00'}),
+    cruiseAlignment:async()=>({config:null,summary:{matched:0,records:0,excluded:0,notice:'n'}}),
+    setCruiseAlignment:async()=>{
+      saveCalls++
+      const error=new Error('当前会话正在处理任务，请完成后再重试')
+      error.status=409
+      throw error
+    },
+  }
+  const view=await mount('CruiseAlignment.vue',api,s)
+  try{
+    await settle()
+    view.state.path='[[0,0],[0,1]]';view.state.note='受控参考线'
+    view.state.origin='2026-01-01T00:00:00+00:00';view.state.confirmed=true
+    await view.state.run();await settle()
+    assert.equal(saveCalls,1)
+    assert.match(view.state.error,/已保留填写内容/)
+    assert.match(view.state.error,/稍候/)
+    assert.equal(view.state.saving,false)
+    assert.equal(view.state.saveWaiting,false)
+    assert.equal(view.state.path,'[[0,0],[0,1]]')
+    assert.equal(view.state.note,'受控参考线')
+    assert.equal(view.state.confirmed,true)
   }finally{view.done()}
 })
 

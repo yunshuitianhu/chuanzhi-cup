@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from fastapi import Request, Depends, HTTPException
 
 from .session import Session, STORE
+
+BUSY_DETAIL = "当前会话正在处理任务，请完成后再重试"
+
+
+def _busy_conflict():
+    raise HTTPException(409, BUSY_DETAIL, headers={'X-Session-Conflict': 'busy'})
 
 
 def get_session(request: Request) -> Session:
@@ -24,11 +32,18 @@ def get_session(request: Request) -> Session:
     return STORE.get(sid)
 
 
-def get_exclusive_session(session: Session = Depends(get_session)):
-    """同一会话的分析与数据替换互斥，流式响应结束后释放。"""
+@contextmanager
+def exclusive_session(session: Session):
+    """在处理器内持有同一会话锁，并在返回结果前释放，避免响应发送后的锁尾竞态。"""
     if not session.operation_lock.acquire(blocking=False):
-        raise HTTPException(409, "当前会话正在处理任务，请完成后再重试",headers={'X-Session-Conflict':'busy'})
+        _busy_conflict()
     try:
-        yield session
+        yield
     finally:
         session.operation_lock.release()
+
+
+def get_exclusive_session(session: Session = Depends(get_session)):
+    """同一会话的分析与数据替换互斥，流式响应结束后释放。"""
+    with exclusive_session(session):
+        yield session

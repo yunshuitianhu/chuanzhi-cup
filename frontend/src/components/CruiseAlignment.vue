@@ -10,6 +10,7 @@ const props = defineProps({ revision:{default:null}, modelBusy:Boolean })
 const emit = defineEmits(['updated'])
 const store = useSessionStore()
 const audit=ref(null), result=ref(null), error=ref(''), busy=ref(false)
+const saving=ref(false), saveWaiting=ref(false)
 const timezone=ref('Asia/Shanghai'), origin=ref(''), path=ref(''), note=ref(''), confirmed=ref(false)
 const offset=ref(0), distance=ref(50), ambiguity=ref(5), maxSpeed=ref(10), constituent=ref('ammonia')
 const start=ref(0), end=ref(1), reverse=ref(false)
@@ -56,6 +57,7 @@ function configChanged() {confirmed.value=false;result.value=null}
 
 async function load() {
   cancel(); const token=generation, workspace=store.workspaceRevision
+  saving.value=false;saveWaiting.value=false
   controller=new AbortController(); error.value='';result.value=null;audit.value=null
   if(!store.status.has_data)return
   busy.value=true
@@ -86,19 +88,30 @@ async function candidate() {
   finally {if(token===generation)busy.value=false}
 }
 async function run() {
-  const token=generation, workspace=store.workspaceRevision
-  busy.value=true;error.value='';result.value=null
+  if(busy.value || locked.value)return
+  const token=generation, workspace=store.workspaceRevision, project=store.projectState.current?.id??null
+  busy.value=true;saving.value=true;saveWaiting.value=false;error.value='';result.value=null
   try {
     const payload={reference_path:JSON.parse(path.value),model_origin:origin.value,monitoring_timezone:timezone.value,
       time_offset_s:offset.value,max_distance_m:distance.value,ambiguity_m:ambiguity.value,
       max_speed_mps:maxSpeed.value,confirmed:confirmed.value,reference_note:note.value,constituent:constituent.value}
-    const value=await api.setCruiseAlignment(payload,controller?.signal)
-    if(disposed || token!==generation || workspace!==store.workspaceRevision)return
+    const value=await api.setCruiseAlignment(payload,controller?.signal,()=>{if(token===generation)saveWaiting.value=true})
+    if(disposed || token!==generation || workspace!==store.workspaceRevision
+       || project!==(store.projectState.current?.id??null))return
+    saveWaiting.value=false
     result.value=value
     await store.refreshStatus()
     emit('updated')
-  } catch(e) {if(token===generation && e.name!=='AbortError')error.value=e instanceof SyntaxError?'参考线须为JSON二维数组，例如 [[纬度,经度],[纬度,经度]]':e.message}
-  finally {if(token===generation)busy.value=false}
+  } catch(e) {
+    if(token===generation && e.name!=='AbortError'){
+      error.value = e instanceof SyntaxError
+        ? '参考线须为JSON二维数组，例如 [[纬度,经度],[纬度,经度]]'
+        : e && e.status===409 && typeof e.message==='string' && e.message.includes('当前会话正在处理任务')
+          ? '当前会话正在处理其他读取或分析，已保留填写内容；请稍候再点击保存。'
+          : e.message
+    }
+  }
+  finally {if(token===generation){busy.value=false;saving.value=false;saveWaiting.value=false}}
 }
 onMounted(load)
 watch([()=>store.workspaceRevision,()=>store.status.analysis_revision,()=>store.status.has_data,()=>props.revision],load)
@@ -140,7 +153,8 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
       </div>
       <p>时钟修正为“记录时间＋修正秒数”；正值把记录向后移。建议时间来自首条可解析记录，仍须核实是否对应模拟T=0。距离与航速阈值是排查设定，不代表仪器已校准。</p>
       <label class="check"><input v-model="confirmed" type="checkbox" :disabled="locked" />我已核对参考线按模型上游至下游排列，并核对模拟时间原点</label>
-      <button type="button" :disabled="locked || !confirmed || !path || !origin || !note" @click="run">保存配置并逐点对照</button>
+      <p v-if="saveWaiting" class="save-wait" role="status">正在等待回放或其他读取完成，请稍候；已填写的参考线、时间原点和说明均保留。</p>
+      <button type="button" :disabled="locked || !confirmed || !path || !origin || !note" @click="run">{{ saving ? (saveWaiting ? '等待读取完成…' : '正在保存…') : '保存配置并逐点对照' }}</button>
     </details>
     <p v-if="error" role="alert" class="warning">{{error}}</p>
     <div v-if="result" class="comparison">
@@ -188,6 +202,7 @@ input,textarea,select { width:100%; box-sizing:border-box; padding:8px; border:1
 button { padding:8px 12px; color:var(--c-ink); border:1px solid var(--c-border); border-radius:6px; background:var(--c-surface); cursor:pointer; }
 button:disabled { opacity:.5; cursor:default; }
 .warning { color:#dfb85a; }.audit { margin:10px 0; }.audit span { display:inline-block; margin-right:15px; }
+.save-wait { color:var(--c-ink); border-left:3px solid var(--c-accent); padding:4px 10px; margin:8px 0; }
 .review-note { color:var(--c-sub); font-size:var(--font-label); margin:10px 0 0; }
 summary { cursor:pointer; color:var(--c-ink); margin-top:12px; }.table-scroll { overflow:auto; }table { width:100%; min-width:650px; border-collapse:collapse; }th,td { text-align:left; padding:7px; border-bottom:1px solid var(--c-border); }
 @media(max-width:650px) { .fields { grid-template-columns:1fr; } }

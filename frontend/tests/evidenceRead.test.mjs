@@ -78,6 +78,59 @@ test('并发只读加载串行执行，不同时抢占会话锁',async()=>{
   assert.equal(maxActive,1)
   assert.equal(order.length,4)
 })
+test('保存配准等待在途只读加载结束，只发送一次写请求',async()=>{
+  const order=[]
+  let releaseRead
+  globalThis.fetch=async(path,options)=>{
+    if(path.includes('/river/playback')){
+      order.push('start playback')
+      await new Promise(resolve=>{releaseRead=resolve})
+      order.push('end playback');return new Response('{}',{status:200})
+    }
+    if(path==='/api/river/alignment' && options.method==='POST'){
+      order.push('POST alignment');return new Response('{"ok":true}',{status:200})
+    }
+    throw Error('unexpected '+path)
+  }
+  const read=api.riverPlayback('ammonia')
+  await new Promise(resolve=>setImmediate(resolve))
+  let waiting=0
+  const write=api.setCruiseAlignment({},undefined,()=>{waiting++;order.push('waiting')})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(waiting,1)
+  assert.equal(order.includes('POST alignment'),false)
+  releaseRead()
+  await read
+  assert.equal((await write).ok,true)
+  assert.equal(order.filter(item=>item==='POST alignment').length,1)
+  assert.ok(order.indexOf('end playback')<order.indexOf('POST alignment'))
+})
+test('等待读取时取消配准保存不发出写请求',async()=>{
+  let releaseRead,started=0
+  globalThis.fetch=async path=>{
+    if(path.includes('/river/playback')){
+      started++;await new Promise(resolve=>{releaseRead=resolve});return new Response('{}',{status:200})
+    }
+    throw Error('unexpected '+path)
+  }
+  const read=api.riverPlayback('ammonia')
+  await new Promise(resolve=>setImmediate(resolve))
+  const controller=new AbortController()
+  let waiting=0
+  const write=api.setCruiseAlignment({},controller.signal,()=>{waiting++})
+  controller.abort()
+  releaseRead()
+  await read
+  await assert.rejects(write,error=>error && error.name==='AbortError')
+  assert.equal(waiting,1)
+  assert.equal(started,1)
+})
+test('配准保存遇临时忙不自动重试写操作',async()=>{
+  let count=0
+  globalThis.fetch=async()=>{count++;return busy()}
+  await assert.rejects(api.setCruiseAlignment({}),/正在处理任务/)
+  assert.equal(count,1)
+})
 test('排队中的只读请求取消后不再发请求',async()=>{
   const started=[]
   let releaseFirst, firstStarted

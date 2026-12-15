@@ -201,6 +201,28 @@ class AlignmentApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 409)
             self.assertEqual(response.headers.get('X-Session-Conflict'), 'busy')
 
+    def test_read_routes_hold_lock_in_handler_and_release_before_return(self):
+        from unittest.mock import patch
+        from backend.routers.river import get_alignment, playback
+        seen = []
+        def fake_alignment(session, config=None):
+            seen.append(session.operation_lock.locked())
+            return {'status': 'computed_under_user_assumptions', 'summary': {}, 'rows': []}
+        with patch('backend.cruise_alignment.alignment_result', side_effect=fake_alignment):
+            result = get_alignment(limit=1, session=self.s)
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.s.operation_lock.locked())
+        self.assertEqual(result['rows'], [])
+        seen = []
+        def fake_playback(state, df, constituent, target, max_frames, **kwargs):
+            seen.append(self.s.operation_lock.locked())
+            return {'ok': True}
+        with patch('backend.river_playback.playback_data', side_effect=fake_playback):
+            output = playback('ammonia', 121, session=self.s)
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.s.operation_lock.locked())
+        self.assertEqual(output, {'ok': True})
+
     def test_project_roundtrip_preserves_config_and_recomputes_comparison(self):
         from backend.project_codec import dump_project, load_project
         self.client.post('/api/river/alignment',headers=self.headers,json=self.config)

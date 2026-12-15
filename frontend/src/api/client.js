@@ -130,7 +130,7 @@ export function errorMessage(error) {
 let readActive = false
 /** @type {Array<() => void>} */
 const readWaiters = []
-/** @param {() => Promise<unknown>} task @returns {Promise<unknown>} */
+/** @template T @param {() => Promise<T>} task @returns {Promise<T>} */
 async function withReadSlot(task) {
   if (readActive) {
     /** @type {Promise<void>} */
@@ -142,6 +142,16 @@ async function withReadSlot(task) {
     if (next) next()
     else readActive = false
   }
+}
+/** 写操作只排队等待在途/排队的协调读取结束，不自动重试写请求。 */
+/** @template T @param {() => Promise<T>} task @param {AbortSignal} [signal] @param {() => void} [onWaiting] @returns {Promise<T>} */
+async function coordinatedWrite(task, signal, onWaiting) {
+  signal?.throwIfAborted()
+  if (readActive) onWaiting?.()
+  return withReadSlot(async () => {
+    signal?.throwIfAborted()
+    return await task()
+  })
 }
 /** @param {unknown} error @returns {boolean} */
 function isTemporarySessionBusy(error) {
@@ -311,8 +321,9 @@ export const api = {
   cruiseAlignment: (signal) => consistentRead('/river/alignment', {signal, coordinate:true}),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
   cruiseReference: (params, signal) => request('/river/alignment/reference?'+new URLSearchParams(params), {signal}),
-  /** @param {JsonObject} body @param {AbortSignal} [signal] */
-  setCruiseAlignment: (body, signal) => request('/river/alignment', {method:'POST',body,signal}),
+  /** @param {JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
+  setCruiseAlignment: (body, signal, onWaiting) => coordinatedWrite(
+    () => request('/river/alignment', {method:'POST',body,signal}), signal, onWaiting),
   /** @param {{alternatives_m:number[], tolerance_mgL:number, revision:number}} body @param {AbortSignal} [signal] */
   compareScenarios: (body, signal) => request('/river/alignment/compare', {method:'POST',body,signal}),
   riverParams: () => request('/river/params'),

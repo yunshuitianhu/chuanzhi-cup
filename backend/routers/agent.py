@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from ..agent.loop import run_agent
 from ..agent.progress import AgentRun
-from ..deps import get_session, get_exclusive_session
+from ..deps import get_session, get_exclusive_session, exclusive_session
 from ..session import Session
 from ..text_sources import public_message
 from ..question_context import ContextRequest, create_context, public_context, resolve_context
@@ -101,8 +101,9 @@ def select_context(payload:ContextRequest,session:Session=Depends(get_exclusive_
 
 
 @router.get('/context/{context_id}')
-def selected_context(context_id:str,session:Session=Depends(get_exclusive_session)):
-    return public_context(session,context_id)
+def selected_context(context_id:str,session:Session=Depends(get_session)):
+    with exclusive_session(session):
+        return public_context(session,context_id)
 
 
 @router.post("/chat")

@@ -25,7 +25,7 @@ from typing import Literal
 
 from water_quality_mcp.src.water_quality_mcp.config import resolve_api_key
 
-from ..deps import get_session, get_exclusive_session
+from ..deps import get_session, get_exclusive_session, exclusive_session
 from ..session import Session
 from ..cruise_alignment import AlignmentRequest
 from ..scenario_comparison import ComparisonRequest
@@ -46,12 +46,13 @@ class PlaybackReferenceRequest(BaseModel):
 
 
 @router.get('/playback/reference')
-def suggest_playback_reference(session: Session = Depends(get_exclusive_session)):
+def suggest_playback_reference(session: Session = Depends(get_session)):
     from ..playback_reference import suggest_reference
-    try:
-        return suggest_reference(session.df)
-    except ValueError as exc:
-        raise HTTPException(400,str(exc)) from exc
+    with exclusive_session(session):
+        try:
+            return suggest_reference(session.df)
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
 
 
 @router.post('/playback/reference')
@@ -79,13 +80,14 @@ def alignment_audit(timezone: str = 'Asia/Shanghai', session: Session = Depends(
 
 
 @router.get('/alignment')
-def get_alignment(limit: int = Query(100, ge=1, le=500), session: Session = Depends(get_exclusive_session)):
+def get_alignment(limit: int = Query(100, ge=1, le=500), session: Session = Depends(get_session)):
     from ..cruise_alignment import alignment_result
-    try:
-        result = alignment_result(session)
-        return {**result, 'revision':session.results_revision, 'rows':result['rows'][:limit]}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with exclusive_session(session):
+        try:
+            result = alignment_result(session)
+            return {**result, 'revision':session.results_revision, 'rows':result['rows'][:limit]}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @router.get('/alignment/reference')
@@ -136,19 +138,20 @@ def compare_scenarios(payload: ComparisonRequest, session: Session = Depends(get
 
 @router.get('/playback')
 def playback(constituent: Literal['ammonia', 'cbod', 'do'] = 'ammonia',
-             max_frames: int = Query(121, ge=6, le=241), session: Session = Depends(get_exclusive_session)):
-    state = session.river_state
-    if state is None or not state.has_wq():
-        raise HTTPException(400, '请先初始化河段、运行水动力并模拟污染事件，再播放扩散过程。')
-    if not state.has_hydro() or state.hydro_result.params.get('tidal_amplitude_m', 0) != 0:
-        raise HTTPException(400, '当前播放器只支持已运行的一维恒定流情景，请重新运行恒定流模型。')
-    from ..river_playback import playback_data
-    try:
-        return playback_data(state, session.df, constituent, session.target_water_class, max_frames,
-                             alignment_config=session.river_ui.get('alignment'),
-                             map_reference=session.river_ui.get('playback_reference'))
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+             max_frames: int = Query(121, ge=6, le=241), session: Session = Depends(get_session)):
+    with exclusive_session(session):
+        state = session.river_state
+        if state is None or not state.has_wq():
+            raise HTTPException(400, '请先初始化河段、运行水动力并模拟污染事件，再播放扩散过程。')
+        if not state.has_hydro() or state.hydro_result.params.get('tidal_amplitude_m', 0) != 0:
+            raise HTTPException(400, '当前播放器只支持已运行的一维恒定流情景，请重新运行恒定流模型。')
+        from ..river_playback import playback_data
+        try:
+            return playback_data(state, session.df, constituent, session.target_water_class, max_frames,
+                                 alignment_config=session.river_ui.get('alignment'),
+                                 map_reference=session.river_ui.get('playback_reference'))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 MODEL_CAVEAT = (
     "当前支持一维恒定流情景；河段几何、边界和反应参数须核实并率定。"
