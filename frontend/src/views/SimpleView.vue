@@ -1,5 +1,6 @@
 <script setup>
 import {ref,computed,watch,nextTick} from 'vue'
+import {useRoute} from 'vue-router'
 import {useSessionStore} from '../stores/session'
 import {useSimpleWorkflow,simpleStepTip} from '../composables/useSimpleWorkflow'
 import SimpleStepper from '../components/simple/SimpleStepper.vue'
@@ -10,10 +11,19 @@ import SimpleNextActions from '../components/simple/SimpleNextActions.vue'
 import ProjectPanel from '../components/ProjectPanel.vue'
 import ContextSourceFocus from '../components/ContextSourceFocus.vue'
 import '../styles/simple.css'
-const store=useSessionStore(),summary=useSimpleWorkflow(store),step=ref(0)
+const store=useSessionStore(),summary=useSimpleWorkflow(store),route=useRoute()
+const initialStep=route.hash==='#source-retest'?3:['#source-candidates','#source-comparison'].includes(route.hash)?1:0
+const step=ref(initialStep)
+const resultsVisited=ref(initialStep===1)
 const aiVisited=ref(false)
 const aiSection=ref(null)
-watch(step,value=>{if(value===2)aiVisited.value=true})
+watch(step,value=>{if(value===1)resultsVisited.value=true;if(value===2)aiVisited.value=true})
+function focusSource(context){
+  if(context?.kind!=='source_review')return
+  const stage=context.selection?.stage
+  if(stage==='retest'){step.value=3}
+  else if(stage==='candidates'||stage==='comparison'){resultsVisited.value=true;step.value=1}
+}
 watch(()=>store.simpleChatRequest,async request=>{
   if(store.switchingProject)return
   step.value=2
@@ -27,6 +37,7 @@ watch(()=>store.simpleChatRequest,async request=>{
 watch(()=>store.workspaceRevision,()=>{
   step.value=0
   aiVisited.value=false
+  resultsVisited.value=false
 })
 watch(()=>store.simpleStepRequest,()=>{
   const target = Math.max(0, Math.min(3, Number(store.simpleStepTarget)||0))
@@ -37,4 +48,4 @@ const states=computed(()=>[summary.value.hasData?'已载入':'待开始',({idle:
 const tip=computed(()=>simpleStepTip(summary.value,step.value,{
   chatRunning:store.chatRunning,loading:store.loading,hasKey:!!store.config.keys.deepseek}))
 </script>
-<template><div v-show="!store.switchingProject" class="simple-page"><div class="simple-intro"><span class="simple-kicker">从观测出发 · 以证据为依据</span><h1>四步，读懂这段水质记录。</h1><p>先看监测与规则筛查，再核实证据、安排复测。</p><span class="simple-identity">{{summary.identity}} · 结果按当前项目与数据版本展示</span></div><SimpleStepper :tip="tip" :step="step" :states="states" @select="step=$event" /><section class="simple-card" aria-live="polite"><ContextSourceFocus :kinds="['source_review']" /><SimpleDataEntry v-if="step===0" @done="step=1" /><SimpleResults v-else-if="step===1" /><div v-show="step===3" class="simple-next-actions-slot"><SimpleNextActions /></div><div v-if="aiVisited" v-show="step===2" ref="aiSection" tabindex="-1" aria-label="AI 研判"><SimpleAIInsight /></div></section><details :key="store.workspaceRevision" class="simple-card"><summary>项目保存、打开与导出</summary><ProjectPanel /></details><details id="simple-help" class="simple-card"><summary>帮助与结果说明</summary><p>无 AI 密钥时，仍可查看规则结果、采样地图与趋势。预警和聚类是派生线索；仿真样例不代表现实河道污染。专业版提供完整证据及假定参数下的情景模拟。</p><p>两种模式共享项目与会话；切换不会清空数据或聊天草稿。保存项目后可在服务重启时恢复。</p></details></div></template>
+<template><div v-show="!store.switchingProject" class="simple-page"><div class="simple-intro"><span class="simple-kicker">从观测出发 · 以证据为依据</span><h1>四步，读懂这段水质记录。</h1><p>先看监测与规则筛查，再核实证据、安排复测。</p><span class="simple-identity">{{summary.identity}} · 结果按当前项目与数据版本展示</span></div><SimpleStepper :tip="tip" :step="step" :states="states" @select="step=$event" /><section class="simple-card" aria-live="polite"><ContextSourceFocus :kinds="['source_review']" @focus="focusSource" /><SimpleDataEntry v-if="step===0" @done="step=1" /><SimpleResults v-if="resultsVisited" v-show="step===1" /><div v-show="step===3" class="simple-next-actions-slot"><SimpleNextActions /></div><div v-if="aiVisited" v-show="step===2" ref="aiSection" tabindex="-1" aria-label="AI 研判"><SimpleAIInsight /></div></section><details :key="store.workspaceRevision" class="simple-card"><summary>项目保存、打开与导出</summary><ProjectPanel /></details><details id="simple-help" class="simple-card"><summary>帮助与结果说明</summary><p>无 AI 密钥时，仍可查看规则结果、采样地图与趋势。预警和聚类是派生线索；仿真样例不代表现实河道污染。专业版提供完整证据及假定参数下的情景模拟。</p><p>两种模式共享项目与会话；切换不会清空数据或聊天草稿。保存项目后可在服务重启时恢复。</p></details></div></template>

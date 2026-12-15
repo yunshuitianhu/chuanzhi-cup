@@ -533,3 +533,18 @@ test('只读来源复核卡过期409撤掉卡片但保留问题，未配置Key�
     assert.equal(w.state.input,'无Key时保留的问题与卡片')
   }finally{w.close()}
 })
+
+test('移除只读来源复核卡后明确提示普通对话不再经过复核输出边界',async()=>{
+  const v=await mount()
+  try{
+    const card=sourceReviewContext()
+    v.store.questionContext=card
+    v.state.input='移除卡片后保留的问题'
+    v.state.removeContext()
+    await v.settle()
+    assert.equal(v.store.questionContext,null)
+    assert.equal(v.state.input,'移除卡片后保留的问题')
+    assert.match(v.store.questionContextNotice,/不经过来源复核输出边界/)
+    assert.match(v.store.questionContextNotice,/重新带入 AI 复核/)
+  }finally{v.close()}
+})

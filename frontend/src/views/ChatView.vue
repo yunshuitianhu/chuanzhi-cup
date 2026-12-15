@@ -78,8 +78,14 @@ const collapsedContext = computed(()=>{
   const pending=store.textQuestions?.pendingMain
   return pending?{kind:'text_quote',title:pending.title||'所选文字',label:'文字'}:null
 })
+function removeContext(){
+  const wasReview=store.questionContext?.kind==='source_review'
+  store.clearQuestionContext(wasReview
+    ? '已移除只读来源复核卡；后续普通对话不携带该来源快照，也不经过来源复核输出边界校验；如需继续只读复核请重新带入 AI 复核。'
+    : '')
+}
 function removeCollapsed(){
-  if(store.questionContext){store.clearQuestionContext();return}
+  if(store.questionContext){removeContext();return}
   if(store.textQuestions?.pendingMain){store.textQuestions.pendingMain=null;store.questionContextNotice=''}
 }
 const scroller = ref(null)
@@ -444,7 +450,7 @@ async function submit(text,auto) {
         <span v-if="store.status.data_identity?.kind==='synthetic'" class="data-kind">仿真数据</span>
       </div>
       <TextQuoteCard v-if="store.textQuestions?.pendingMain" :quote="store.textQuestions.pendingMain" removable @remove="store.textQuestions.pendingMain=null;store.questionContextNotice=''" />
-      <QuestionContextCard v-if="store.questionContext" :context="store.questionContext" removable @remove="store.clearQuestionContext()" />
+      <QuestionContextCard v-if="store.questionContext" :context="store.questionContext" removable @remove="removeContext" />
       <VisualEvidence v-if="store.questionContext && ['video_frame','image_asset'].includes(store.questionContext.kind)"
         :context="store.questionContext" :disabled="running || store.loading || store.switchingProject" collapsed />
       <p v-if="!store.status.has_data && !store.questionContext" class="tip">从「项目与数据」载入监测表，或选择一段实际检索的资料、粘贴一张截图进行提问。</p>
