@@ -28,6 +28,7 @@ from water_quality_mcp.src.water_quality_mcp.config import resolve_api_key
 from ..deps import get_session, get_exclusive_session
 from ..session import Session
 from ..cruise_alignment import AlignmentRequest
+from ..scenario_comparison import ComparisonRequest
 from .. import model_state
 
 router = APIRouter(prefix="/river", tags=["river"])
@@ -82,7 +83,7 @@ def get_alignment(limit: int = Query(100, ge=1, le=500), session: Session = Depe
     from ..cruise_alignment import alignment_result
     try:
         result = alignment_result(session)
-        return {**result, 'rows':result['rows'][:limit]}
+        return {**result, 'revision':session.results_revision, 'rows':result['rows'][:limit]}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -117,7 +118,18 @@ def set_alignment(payload: AlignmentRequest, session: Session = Depends(get_excl
     session.river_ui['alignment'] = config
     session.invalidate_report()
     session.results_revision += 1
-    return {**result, 'rows':result['rows'][:100]}
+    return {**result, 'revision':session.results_revision, 'rows':result['rows'][:100]}
+
+
+@router.post('/alignment/compare')
+def compare_scenarios(payload: ComparisonRequest, session: Session = Depends(get_exclusive_session)):
+    from ..scenario_comparison import compare
+    if payload.revision != session.results_revision:
+        raise HTTPException(409, '当前项目结果已变化，请刷新配准结果后重新对照')
+    try:
+        return compare(session, payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get('/playback')
