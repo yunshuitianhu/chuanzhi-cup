@@ -63,7 +63,7 @@ async function recheckConfig(){
   try{await store.refreshConfig();if(aiConfigured.value)aiNotice.value=''}
   catch(e){toastErr(`配置检查失败：${e.message}`)}
 }
-const contextLabels={image_asset:'图片',video_frame:'视频帧',text_quote:'文字',sample:'采样点',time_range:'时间范围',rag_excerpt:'资料片段'}
+const contextLabels={image_asset:'图片',video_frame:'视频帧',text_quote:'文字',sample:'采样点',time_range:'时间范围',rag_excerpt:'资料片段',scenario:'情景对照'}
 const collapsedContext = computed(()=>{
   if(store.questionContext)return {kind:store.questionContext.kind,title:store.questionContext.title,label:contextLabels[store.questionContext.kind]||'来源'}
   const pending=store.textQuestions?.pendingMain

@@ -25,6 +25,25 @@ test('来源卡路由由枚举和ID重建，导入的URL不能执行',()=>{
   assert.equal(isQuestionContext(picture),true)
   assert.deepEqual(questionContextLocation(picture),{path:'/chat',query:{context_id:picture.id},hash:'#image-asset'})
   assert.equal(isQuestionContext(card({scope:{...c.scope,analysis_revision:-1}})),false)
+  const scenarioId='c'.repeat(32)
+  const scenario=card({id:scenarioId,kind:'scenario',title:'排放情景对照',summary:'容限 0.1 mg/L',
+    selection:{comparison_id:'f'.repeat(32)},source_url:'/river?context_id='+scenarioId+'#river-pollution'})
+  assert.equal(isQuestionContext(scenario),true)
+  assert.deepEqual(questionContextLocation(scenario),{path:'/river',query:{context_id:scenarioId},hash:'#river-pollution'})
+})
+
+test('情景对照带入只准备来源卡与草稿，发送前不调用对话接口',async()=>{
+  const v=state(),calls=[],comparisonId='f'.repeat(32)
+  const scenario=card({kind:'scenario',title:'排放情景对照',selection:{comparison_id:comparisonId},
+    source_url:'/river?context_id='+card().id+'#river-pollution'})
+  globalThis.fetch=async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return reply(scenario)}
+  const selected=await v.prepareQuestionContext({kind:'scenario',comparison_id:comparisonId})
+  assert.equal(selected.kind,'scenario')
+  assert.deepEqual(calls.map(c=>c.url),['/api/agent/context'])
+  assert.deepEqual(calls[0].body,{kind:'scenario',comparison_id:comparisonId,
+    project_id:'project-a',analysis_revision:2,results_revision:3})
+  assert.match(v.chatDraft,/排放情景对照/)
+  assert.equal(v.loading,false)
 })
 
 test('选择采样点保留用户半句并只请求预览，不自动发送',async()=>{

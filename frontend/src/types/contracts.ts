@@ -84,7 +84,7 @@ export interface MediaAsset {
   asset_id: string; sha256: string; media_type: string; width: number; height: number
   bytes: number; source: string; source_name: string; created_at: string; preview_url: string
 }
-export type QuestionContextKind = 'sample' | 'time_range' | 'video_frame' | 'rag_excerpt' | 'text_quote' | 'image_asset'
+export type QuestionContextKind = 'sample' | 'time_range' | 'video_frame' | 'rag_excerpt' | 'text_quote' | 'image_asset' | 'scenario'
 export interface QuestionContextScope {
   project_id:string|null; analysis_revision:number; results_revision:number; data_version:string
 }
@@ -100,6 +100,7 @@ export type QuestionContextSelector =
   | {kind:'video_frame';frame_id:number;video_revision:string}
   | {kind:'image_asset';asset_id:string;asset_revision:string}
   | {kind:'rag_excerpt';retrieval_id:string;evidence_id:string}
+  | {kind:'scenario';comparison_id:string}
 export type QuestionContextRequest = QuestionContextSelector & {
   project_id:string|null;analysis_revision:number;results_revision:number
 }

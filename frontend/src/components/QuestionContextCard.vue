@@ -10,7 +10,7 @@ const store=useSessionStore()
 const valid=computed(()=>isQuestionContext(props.context))
 const location=computed(()=>questionContextLocation(props.context))
 const current=computed(()=>valid.value && questionContextMatches(props.context,store))
-const names={text_quote:'文字引用',sample:'采样点',time_range:'时间范围',video_frame:'视频帧',rag_excerpt:'资料片段',image_asset:'图片附件'}
+const names={text_quote:'文字引用',sample:'采样点',time_range:'时间范围',video_frame:'视频帧',rag_excerpt:'资料片段',image_asset:'图片附件',scenario:'情景对照'}
 const thumb=ref(''),thumbError=ref(false)
 let request=0,objectUrl=''
 const imageSource=computed(()=>{

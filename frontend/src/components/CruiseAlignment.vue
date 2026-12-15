@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { numberText } from '../utils/mapInteraction'
 import ScenarioResults from './ScenarioResults.vue'
+import AskContext from './AskContext.vue'
 
 const props = defineProps({ revision:{default:null}, modelBusy:Boolean })
 const emit = defineEmits(['updated'])
@@ -16,6 +17,10 @@ const alternatives=ref(''), tolerance=ref(''), comparison=ref(null), comparing=r
 const positions=computed(()=>alternatives.value.trim().split(/[,，;；\s]+/).map(v=>v ? Number(v) : NaN))
 const validComparison=computed(()=>positions.value.length<=3 && positions.value.every(x=>Number.isFinite(x) && x>=0)
   && Number.isFinite(tolerance.value) && tolerance.value>0)
+const scenarioSelector=computed(()=>{
+  const id=comparison.value?.comparison_id
+  return typeof id==='string' && /^[0-9a-f]{32}$/.test(id) ? {kind:'scenario',comparison_id:id} : null
+})
 watch([result, alternatives, tolerance, ()=>store.status.results_revision],()=>{
   comparison.value=null
   comparisonError.value=''
@@ -29,7 +34,12 @@ async function compare() {
   try {
     const data=await api.compareScenarios({revision, alternatives_m:positions.value,
       tolerance_mgL:tolerance.value},controller?.signal)
-    if(!disposed && token===generation && comparing.value && workspace===store.workspaceRevision)comparison.value=data
+    if(!disposed && token===generation && comparing.value && workspace===store.workspaceRevision){
+      comparison.value=data
+      const selected=store.questionContext
+      if(selected?.kind==='scenario' && selected.selection?.comparison_id!==data.comparison_id)
+        store.clearQuestionContext?.('排放情景对照已更新，原 AI 复核选择已失效，请重新带入当前结果后发送。')
+    }
   } catch(e) {
     if(token===generation && comparing.value && e.name!=='AbortError')comparisonError.value=e.message
   } finally {
@@ -153,6 +163,8 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
         <button type="button" :disabled="locked || !validComparison" @click="compare">{{comparing?'正在计算各情景…':'运行同批观测对照'}}</button>
         <p v-if="comparisonError" role="alert">{{comparisonError}}</p>
         <ScenarioResults v-if="comparison" :data="comparison" />
+        <p v-if="comparison && scenarioSelector" class="review-note">带入只准备来源卡与可编辑问题，不会自动发送；请在对话页核对后手动发送。</p>
+        <AskContext v-if="comparison && scenarioSelector" :selector="scenarioSelector" :disabled="locked || comparing" label="带入 AI 复核" />
       </section>
       <p v-else>联合对照需要当前污染模拟、已确认的配准和至少三条有效观测。</p>
       <div class="table-scroll"><table><thead><tr><th>记录</th><th>状态</th><th>相对时间 h</th><th>桩号 m</th><th>观测 mg/L</th><th>模拟 mg/L</th></tr></thead>
@@ -176,6 +188,7 @@ input,textarea,select { width:100%; box-sizing:border-box; padding:8px; border:1
 button { padding:8px 12px; color:var(--c-ink); border:1px solid var(--c-border); border-radius:6px; background:var(--c-surface); cursor:pointer; }
 button:disabled { opacity:.5; cursor:default; }
 .warning { color:#dfb85a; }.audit { margin:10px 0; }.audit span { display:inline-block; margin-right:15px; }
+.review-note { color:var(--c-sub); font-size:var(--font-label); margin:10px 0 0; }
 summary { cursor:pointer; color:var(--c-ink); margin-top:12px; }.table-scroll { overflow:auto; }table { width:100%; min-width:650px; border-collapse:collapse; }th,td { text-align:left; padding:7px; border-bottom:1px solid var(--c-border); }
 @media(max-width:650px) { .fields { grid-template-columns:1fr; } }
 </style>

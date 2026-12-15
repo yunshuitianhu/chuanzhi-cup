@@ -74,6 +74,11 @@ test('准备期间源选择改变，按id撤销该引用而不导航',async()=>{
  const v=await mount('AskContext',{selector:{kind:'sample',sample_id:0}})
  try{const d=deferred();v.store.prepareQuestionContext=()=>d.promise;const pending=v.state.ask();v.props.selector.sample_id=1;d.resolve(card());await pending;assert.deepEqual(v.clears,[id]);assert.deepEqual(v.pushes,[]);assert.match(v.state.error,/选择已经变化/)}finally{v.close()}
 })
+test('情景对照入口只传服务端令牌并等待用户在对话页确认发送',async()=>{
+ const v=await mount('AskContext',{selector:{kind:'scenario',comparison_id:'f'.repeat(32)}})
+ try{await v.state.ask();assert.deepEqual(v.requests,[{kind:'scenario',comparison_id:'f'.repeat(32)}]);
+  assert.deepEqual(v.pushes,['/chat'])}finally{v.close()}
+})
 test('分析执行中不会准备新的上下文',async()=>{
  const v=await mount('AskContext',{selector:{kind:'sample',sample_id:0}})
  try{v.store.chatRunning=true;await v.state.ask();assert.equal(v.requests.length,0)}finally{v.close()}

@@ -19,6 +19,7 @@ import PollutionPlayback from '../components/PollutionPlayback.vue'
 import NumericalResolution from '../components/NumericalResolution.vue'
 import CruiseAlignment from '../components/CruiseAlignment.vue'
 import InverseExperiment from '../components/InverseExperiment.vue'
+import ContextSourceFocus from '../components/ContextSourceFocus.vue'
 import { GEOMETRY_KEYS, POLLUTION_KEYS, restoreRiverWorkspace } from '../utils/projectRestore'
 
 const store = useSessionStore()
@@ -342,6 +343,7 @@ const pollutionCompare = computed(() => {
 
 <template>
   <Panel title="水动力-水质模型" subtitle="一维简化水动力 + 守恒输移与耦合反应（恒定流情景）">
+    <ContextSourceFocus :kinds="['scenario']" />
     <!-- 局限说明：固定展示，不可关闭 -->
     <div class="caveat">
       <div class="cv-title">模型适用范围</div>
