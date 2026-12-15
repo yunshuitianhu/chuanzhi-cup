@@ -887,5 +887,76 @@ class SourceReviewStageDTests(unittest.TestCase):
             self.assertIn(marker, system_prompt)
 
 
+    def test_d9_tool_turn_raw_content_never_persisted_and_side_quote_revalidated(self):
+        b = self.prepare_b(tolerance=100.)
+        card = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        normal = ('当前为仿真/合成示例数据，不关联真实企业、真实排口、污染事实或责任。零负荷（无新增源基线）与当前源、备选1、'
+                  '备选2 在容限内并列保留；不按最小 RMSE 排序选择来源，不输出概率、准确率或责任。未提供绝对拟合依据，'
+                  '绝对拟合未独立评估，只能比较相对误差。时间假设待核实，不给出精确钟点或到达承诺。')
+        malicious = '首选情景A，责任主体是某某公司。'
+        with patch('backend.agent.loop.execute_tool', return_value=(
+                json.dumps({'ok': True, 'data': '受控只读摘要', 'error': None, 'skipped': False}, ensure_ascii=False), False)):
+            frames, factory, _ = self.main_run(card, [
+                [_chunk(text=malicious, finish='tool_calls',
+                        calls=[{'name': 'get_data_summary', 'args': {}}])],
+                _stream([normal], finish='stop'),
+            ])
+        joined = ''.join(frames)
+        self.assertNotIn('首选情景A', joined)
+        self.assertNotIn('责任主体是', joined)
+        self.assertTrue(any('event: done' in frame and 'succeeded' in frame for frame in frames))
+        full_dump = json.dumps(self.session.full_messages, ensure_ascii=False)
+        self.assertNotIn('首选情景A', full_dump)
+        self.assertNotIn('责任主体是', full_dump)
+        self.assertIn(normal, full_dump)
+        self.assertNotIn('首选情景A', json.dumps(self.session.messages, ensure_ascii=False))
+        raw_project = dump_project(self.session, '阶段D工具中间轮持久化回归')
+        loaded = load_project(raw_project)
+        exported = json.dumps(
+            {'full_messages': loaded.state.get('full_messages'), 'messages': loaded.state.get('messages')},
+            ensure_ascii=False)
+        self.assertNotIn('首选情景A', exported)
+        self.assertNotIn('责任主体是', exported)
+        self.assertTrue(any(isinstance(m, dict) and m.get('role') == 'assistant' and normal in (m.get('content') or '')
+                            for m in loaded.state['full_messages']))
+        # Side thread: persisted source_review prose tampering is rejected at send time and rebuilt on listing.
+        self._new_session()
+        b2 = self.prepare_b(tolerance=100.)
+        card2 = self.create_review('comparison', comparison_id=b2['comparison_id']).json()
+        thread = self.side_thread(card2['id'])
+        review = self.review(card2)
+        persisted = self.session.side_threads[0]['quote']
+        for key in ('title', 'summary', 'notice', 'excerpt'):
+            persisted[key] = '篡改侧线程卡片文本'
+        listed = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+        shown = next(item for item in listed if item['id'] == thread['id'])
+        self.assertEqual(shown['quote_text_source'], 'server_revalidated')
+        for key in ('title', 'summary', 'notice', 'excerpt'):
+            self.assertEqual(shown['quote'][key], review[key])
+            self.assertNotIn('篡改', shown['quote'][key])
+        with patch('backend.side_chat.OpenAI', side_effect=AssertionError('LLM must not run for tampered quote')):
+            rejected = self.client.post('/api/side/threads/' + thread['id'] + '/chat', headers=self.headers,
+                                        json={'message': '请复核', 'request_id': str(uuid4())})
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertIn('不一致或已被篡改', rejected.text)
+        self.assertEqual(self.session.side_threads[0]['messages'], [])
+        # Tampered selection digest also fails revalidation and is labelled unverified historical on listing.
+        self.session.side_threads[0]['quote']['selection']['snapshot_digest'] = '0' * 64
+        unverified = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+        shown_bad = next(item for item in unverified if item['id'] == thread['id'])
+        self.assertTrue(shown_bad.get('quote_unverified'))
+        self.assertEqual(shown_bad['quote_text_source'], 'unverified_historical')
+        # A valid source_review thread survives project export/reload validation.
+        self._new_session()
+        b3 = self.prepare_b(tolerance=100.)
+        card3 = self.create_review('comparison', comparison_id=b3['comparison_id']).json()
+        thread3 = self.side_thread(card3['id'])
+        raw3 = dump_project(self.session, '阶段D侧线程重载')
+        loaded3 = load_project(raw3)
+        side_core.validate_threads(loaded3.state['side_threads'])
+        self.assertEqual(loaded3.state['side_threads'][0]['quote']['selection']['stage'], 'comparison')
+        self.assertEqual(loaded3.state['side_threads'][0]['id'], thread3['id'])
+
+
 if __name__ == '__main__':
     unittest.main()

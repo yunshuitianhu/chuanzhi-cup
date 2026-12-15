@@ -121,8 +121,13 @@ def check_quote(session, quote):
     if kind == 'source_review':
         from .source_review import validate_source_review
         review = validate_source_review(session, quote['selection'])
-        return {'summary': quote.get('summary', ''), 'notice': quote.get('notice', ''),
-                'selection': quote['selection'], 'scope': quote['scope'],
+        # persisted 侧线程卡片的文案必须与服务器重算快照一致；不接受仅 selection 摘要合法但正文被篡改。
+        for key in ('title', 'summary', 'notice', 'excerpt'):
+            if quote.get(key) != review.get(key):
+                raise HTTPException(409, '来源复核卡片文本与当前服务器快照不一致或已被篡改；请重新在当前页面带入 AI 复核。')
+        return {'title': review.get('title', ''), 'summary': review.get('summary', ''),
+                'notice': review.get('notice', ''), 'excerpt': review.get('excerpt', ''),
+                'selection': review['selection'], 'scope': quote['scope'],
                 'payload': {'source_review': review}, 'catalog': {}}
     if kind == 'text_quote':
         return select_text(session, TextContext(kind='text_quote', **quote['selection'], **fields))
@@ -156,8 +161,12 @@ def explain(session, thread, question, request_id, run):
         material = {'text': source['excerpt'], 'source': source['selection']['source'],
                     'scope': source['scope'], 'notice': source['notice']}
     else:
-        material = {'summary': selected.get('summary', ''), 'selection': selected.get('selection'),
-                    'scope': source['scope'], 'notice': source.get('notice', ''),
+        material = {'title': selected.get('title', source.get('title', '')),
+                    'summary': selected.get('summary', source.get('summary', '')),
+                    'selection': selected.get('selection'),
+                    'scope': source['scope'],
+                    'notice': selected.get('notice', source.get('notice', '')),
+                    'excerpt': selected.get('excerpt', source.get('excerpt', '')),
                     'payload': selected.get('payload')}
     image = None
     image_error = ''

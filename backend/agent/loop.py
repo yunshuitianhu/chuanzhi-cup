@@ -461,7 +461,9 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
             # ---- 有工具调用 → 记录 assistant 消息，逐个执行 ----
             assistant_msg = {
                 "role": "assistant",
-                "content": content or None,
+                # 阶段D只读来源复核：带工具调用的中间轮模型正文未经最终 guard，不保留也不进入
+                # msgs/full_messages/后续对话/项目导出；只保留允许的只读工具调用。
+                "content": None if source_review_context else (content or None),
                 "tool_calls": [
                     {
                         "id": c["id"] or f"call_{i}",

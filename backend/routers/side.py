@@ -41,11 +41,28 @@ def status(session=Depends(get_session)):
     return run_status(session)
 
 
+def _public_thread(session, thread, current):
+    item = deepcopy(thread)
+    item['historical'] = item['quote'].get('scope') != current
+    if item['quote'].get('kind') == 'source_review':
+        from ..source_review import validate_source_review
+        try:
+            review = validate_source_review(session, item['quote']['selection'])
+            for key in ('title', 'summary', 'notice', 'excerpt', 'selection'):
+                if key in review:
+                    item['quote'][key] = review[key]
+            item['quote_text_source'] = 'server_revalidated'
+        except HTTPException:
+            item['quote_unverified'] = True
+            item['quote_text_source'] = 'unverified_historical'
+    return item
+
+
 @router.get('/threads')
 def threads(session=Depends(get_session)):
     current = scope(session)
-    return {'threads': [{**deepcopy(t), 'historical': t['quote'].get('scope') != current}
-        for t in session.side_threads], 'run': run_status(session)}
+    return {'threads': [_public_thread(session, t, current) for t in session.side_threads],
+            'run': run_status(session)}
 
 
 @router.post('/threads')
