@@ -159,6 +159,26 @@ export interface SourceCandidatesRequest {
   analysis_revision: number; results_revision: number; candidates_csv?: string
   candidate_input_digest?: string
 }
+export interface SourceComparisonRequest {
+  sample_id: number; project_id: string | null
+  analysis_revision: number; results_revision: number
+  data_version: string; preview_alignment_fingerprint: string | null
+  candidate_input_digest: string | null; candidates_csv?: string
+  candidates: Array<{ candidate_id: string; chainage_m?: number }>
+  alignment: JsonObject
+  load_kg?: number; source_start_h?: number; duration_min?: number
+  tolerance_mgL: number; delta_tolerance_mgL?: number
+  tolerance_basis: string; absolute_fit_basis?: string
+  confirmed: boolean
+}
+export interface SourceComparisonResponse {
+  status: string; outcome: string; verdict: string; conclusion: string
+  synthetic: boolean; synthetic_notice: string | null
+  matched: number; scenarios: JsonObject[]; contrast: JsonObject | null
+  evidence: JsonObject; tolerance: JsonObject; assumptions: JsonObject
+  reference: JsonObject; quality_control: JsonObject; scope: JsonObject
+  comparison_id: string
+}
 export interface SourceCandidatesResponse {
   version: string; synthetic: boolean; synthetic_notice: string | null
   scope: { project_id: string|null; analysis_revision: number; results_revision: number;

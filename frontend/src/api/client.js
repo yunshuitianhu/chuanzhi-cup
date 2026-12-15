@@ -311,6 +311,10 @@ export const api = {
   /** 阶段A只读候选预览：不保存、不联网、不触发模型或AI。 */
   /** @param {import('../types/contracts').SourceCandidatesRequest} body @param {AbortSignal} [signal] @returns {Promise<import('../types/contracts').SourceCandidatesResponse>} */
   sourceCandidates: (body, signal) => request('/trace/source-candidates', { method:'POST', body, signal }),
+  /** 阶段B受控对照计算：排队等待前端协调读取、锁忙不自动重试、无聊天/外部请求。 */
+  /** @param {import('../types/contracts').SourceComparisonRequest} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] @returns {Promise<import('../types/contracts').SourceComparisonResponse>} */
+  sourceComparison: (body, signal, onWaiting) => coordinatedWrite(
+    () => request('/trace/source-comparison', { method:'POST', body, signal }), signal, onWaiting),
 
   // ---- RAG ----
   ragStatus: () => request('/rag/status'),
@@ -328,7 +332,10 @@ export const api = {
   setCruiseAlignment: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/river/alignment', {method:'POST',body,signal}), signal, onWaiting),
   /** @param {{alternatives_m:number[], tolerance_mgL:number, revision:number}} body @param {AbortSignal} [signal] */
-  compareScenarios: (body, signal) => request('/river/alignment/compare', {method:'POST',body,signal}),
+  /** 与前台读取共用排他队列；等待读取完成，锁忙不自动重试、保留输入。 */
+  /** @param {import('../types/contracts').JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
+  compareScenarios: (body, signal, onWaiting) => coordinatedWrite(
+    () => request('/river/alignment/compare', {method:'POST',body,signal}), signal, onWaiting),
   riverParams: () => request('/river/params'),
   /** @returns {Promise<Blob>} */
   riverDocument: () => requestBlob('/river/export/document', {}),

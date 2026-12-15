@@ -17,7 +17,7 @@ const saving=ref(false), saveWaiting=ref(false)
 const timezone=ref('Asia/Shanghai'), origin=ref(''), path=ref(''), note=ref(''), confirmed=ref(false)
 const offset=ref(0), distance=ref(50), ambiguity=ref(5), maxSpeed=ref(10), constituent=ref('ammonia')
 const start=ref(0), end=ref(1), reverse=ref(false)
-const alternatives=ref(''), tolerance=ref(''), comparison=ref(null), comparing=ref(false), comparisonError=ref('')
+const alternatives=ref(''), tolerance=ref(''), comparison=ref(null), comparing=ref(false), comparisonWaiting=ref(false), comparisonError=ref('')
 const positions=computed(()=>alternatives.value.trim().split(/[,，;；\s]+/).map(v=>v ? Number(v) : NaN))
 const validComparison=computed(()=>positions.value.length<=3 && positions.value.every(x=>Number.isFinite(x) && x>=0)
   && Number.isFinite(tolerance.value) && tolerance.value>0)
@@ -34,10 +34,10 @@ watch([()=>store.workspaceRevision,()=>props.revision],()=>{alternatives.value='
 async function compare() {
   if(locked.value || !validComparison.value || !result.value)return
   const token=generation, workspace=store.workspaceRevision, revision=result.value.revision
-  busy.value=true;comparing.value=true;comparison.value=null;comparisonError.value=''
+  busy.value=true;comparing.value=true;comparisonWaiting.value=false;comparison.value=null;comparisonError.value=''
   try {
     const data=await api.compareScenarios({revision, alternatives_m:positions.value,
-      tolerance_mgL:tolerance.value},controller?.signal)
+      tolerance_mgL:tolerance.value},controller?.signal,()=>{if(token===generation)comparisonWaiting.value=true})
     if(!disposed && token===generation && comparing.value && workspace===store.workspaceRevision){
       comparison.value=data
       const selected=store.questionContext
@@ -47,7 +47,7 @@ async function compare() {
   } catch(e) {
     if(token===generation && comparing.value && e.name!=='AbortError')comparisonError.value=e.message
   } finally {
-    if(token===generation){busy.value=false;comparing.value=false}
+    if(token===generation){busy.value=false;comparing.value=false;comparisonWaiting.value=false}
   }
 }
 const locked=computed(()=>busy.value || props.modelBusy || store.chatRunning || store.loading || !store.ready)
@@ -187,7 +187,8 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
           </label>
         </div>
         <p v-if="alternatives && !validComparison">请输入 1–3 个非负桩号和大于零的误差容限。</p>
-        <button type="button" :disabled="locked || !validComparison" @click="compare">{{comparing?'正在计算各情景…':'运行同批观测对照'}}</button>
+        <button type="button" :disabled="locked || !validComparison" @click="compare">{{comparing?(comparisonWaiting?'等待读取完成…':'正在计算各情景…'):'运行同批观测对照'}}</button>
+        <p v-if="comparisonWaiting" class="wait-note" role="status">正在等待回放或其他读取完成，请稍候；已填写的候选桩号与容限均保留，不会自动重试。</p>
         <p v-if="comparisonError" role="alert">{{comparisonError}}</p>
         <ScenarioResults v-if="comparison" :data="comparison" />
         <p v-if="comparison && scenarioSelector" class="review-note">带入只准备来源卡与可编辑问题，不会自动发送；请在对话页核对后手动发送。</p>
@@ -217,6 +218,7 @@ button:disabled { opacity:.5; cursor:default; }
 .warning { color:#dfb85a; }.audit { margin:10px 0; }.audit span { display:inline-block; margin-right:15px; }
 .save-wait { color:var(--c-ink); border-left:3px solid var(--c-accent); padding:4px 10px; margin:8px 0; }
 .review-note { color:var(--c-sub); font-size:var(--font-label); margin:10px 0 0; }
+.wait-note { color:var(--c-ink); border-left:3px solid var(--c-accent); padding:4px 10px; margin:8px 0; }
 summary { cursor:pointer; color:var(--c-ink); margin-top:12px; }.table-scroll { overflow:auto; }table { width:100%; min-width:650px; border-collapse:collapse; }th,td { text-align:left; padding:7px; border-bottom:1px solid var(--c-border); }
 @media(max-width:650px) { .fields { grid-template-columns:1fr; } }
 </style>

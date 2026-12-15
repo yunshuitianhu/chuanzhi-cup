@@ -4,6 +4,7 @@ import {RouterLink} from 'vue-router'
 import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
 import {candidateInputDigest,candidateStatusLabels,isSyntheticStatus,previewMatches} from '../utils/sourceCandidates'
+import SourceComparison from './SourceComparison.vue'
 const props=defineProps({
   selectedId:{default:null},
   warnings:{type:Array,default:()=>[]},
@@ -11,7 +12,7 @@ const props=defineProps({
 })
 const emit=defineEmits(['update:selectedId'])
 const store=useSessionStore()
-const candidatesCsv=ref(''),result=ref(null),loading=ref(false),error=ref(''),stale=ref(false)
+const candidatesCsv=ref(''),result=ref(null),resultCsv=ref(''),loading=ref(false),error=ref(''),stale=ref(false)
 let requestToken=0,controller=null,disposed=false
 const synthetic=computed(()=>isSyntheticStatus(store.status) || !!result.value?.synthetic)
 const disabledReason=computed(()=>{
@@ -47,7 +48,7 @@ function invalidate(message=false){
   requestToken++;controller?.abort();controller=null;loading.value=false;error.value=''
   activeRequest=false
   if(wasActive&&message)stale.value=true
-  result.value=null
+  result.value=null;resultCsv.value=''
 }
 watch(()=>[store.workspaceRevision,store.projectState.current?.id,store.status.analysis_revision,
   store.status.results_revision,props.selectedId],()=>invalidate(true))
@@ -82,7 +83,7 @@ async function load(){
     if(data.candidates.some(candidate=>!candidate.source_kind_label||!candidate.reference_line)){
       error.value='候选清单缺少必要字段，已丢弃；请重新查看。';return
     }
-    result.value=data
+    result.value=data;resultCsv.value=csv
   }catch(e){
     if(token===requestToken&&captured.current()&&e.name!=='AbortError')
       error.value=e.message||'候选清单加载失败，请稍后重试。'
@@ -186,6 +187,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
           </li>
         </ul>
       </section>
+      <SourceComparison v-if="result" :key="[result.scope?.data_version,result.scope?.warning?.sample_id,result.scope?.candidate_input_digest,result.scope?.alignment_fingerprint].join(':')" :preview="result" :candidates-csv="resultCsv" />
       <details class="boundary"><summary>阶段A数据边界与说明</summary><ul><li v-for="(line,index) in result.notices" :key="index">{{line}}</li></ul></details>
     </template>
   </section>
