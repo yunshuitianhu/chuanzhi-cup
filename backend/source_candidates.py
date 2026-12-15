@@ -271,6 +271,47 @@ def _model_state(session):
                 velocity = None
         else:
             velocity_source = '非恒定/潮汐水动力结果不用于阶段A时间可达性估算'
+    wq_source = {'available': False, 'ready': False}
+    if present and has_wq and getattr(state, 'wq_result', None) is not None:
+        params = getattr(state.wq_result, 'params', {}) or {}
+        try:
+            grid = np.asarray(state.wq_result.chainage, dtype=float)
+            times = np.asarray(state.wq_result.t, dtype=float)
+        except (TypeError, ValueError):
+            grid = np.array([], dtype=float)
+            times = np.array([], dtype=float)
+        source_chainage = _num(params.get('chainage_m'))
+        source_load = _num(params.get('load_kg'))
+        source_start = _num(params.get('source_start_h'))
+        source_duration = _num(params.get('duration_min'))
+        simulation_hours = _num(params.get('simulation_hours'))
+        refinement = params.get('wq_refinement')
+        ready = bool(
+            params.get('source_mode') == 'single'
+            and params.get('pollutant_type') in ('ammonia', 'cbod')
+            and source_load is not None and source_load > 0
+            and source_chainage is not None
+            and source_start is not None and source_start >= 0
+            and source_duration is not None and source_duration > 0
+            and simulation_hours is not None and source_start < simulation_hours
+            and grid.size > 0 and float(grid[0]) <= source_chainage <= float(grid[-1])
+            and refinement in (1, 2, 4, 8)
+        )
+        wq_source = {
+            'available': True,
+            'ready': ready,
+            'source_mode': params.get('source_mode'),
+            'pollutant_type': params.get('pollutant_type'),
+            'load_kg': source_load,
+            'chainage_m': source_chainage,
+            'source_start_h': source_start,
+            'duration_min': source_duration,
+            'simulation_hours': simulation_hours,
+            'output_interval_s': _num(params.get('output_interval_s')),
+            'wq_refinement': refinement if refinement in (1, 2, 4, 8) else None,
+            'chainage_range': [float(grid[0]), float(grid[-1])] if grid.size else None,
+            'time_range_h': [float(times[0]), float(times[-1])] if times.size else None,
+        }
     return {
         'present': present,
         'initialized': initialized,
@@ -282,6 +323,7 @@ def _model_state(session):
         'time_reachability_supported': bool(initialized and has_hydro and steady_hydro and velocity),
         'mean_velocity_mps': velocity,
         'velocity_source': velocity_source,
+        'wq_source': wq_source,
     }
 
 
@@ -1049,6 +1091,14 @@ def build_candidate_preview(session, request):
             'configured': alignment['configured'],
             'confirmed': alignment['confirmed'],
             'direction_confirmed': alignment['direction_confirmed'],
+            'confirmed': alignment['confirmed'],
+            'reference_path': (alignment['raw'].get('reference_path')
+                               if alignment['path_ok'] else None),
+            'time_offset_s': _num(alignment['raw'].get('time_offset_s')) if alignment['path_ok'] and alignment['raw'].get('time_offset_s') is not None else 0.,
+            'max_speed_mps': _positive(alignment['raw'].get('max_speed_mps'), 10.),
+            'constituent': (alignment['raw'].get('constituent')
+                            if alignment['raw'].get('constituent') in ('ammonia', 'do') else 'ammonia'),
+            'alignment_fingerprint': alignment['fingerprint'],
             'direction_basis': (
                 '用户确认的参考线上游→下游方向及来源说明（假设，未独立核验）；'
                 '船行方向与自动预览航段不作为水流方向'

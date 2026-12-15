@@ -14,8 +14,8 @@ class ComparisonRequest(BaseModel):
     revision: int = Field(ge=0)
 
 
-def compare(session, request):
-    aligned = alignment_result(session)
+def compare(session, request, *, aligned=None, load_kg=None, source_start_h=None, duration_min=None):
+    aligned = aligned if aligned is not None else alignment_result(session)
     if not aligned.get('config'):
         raise ValueError('请先保存时空配准配置')
     rows = [row for row in aligned['rows'] if row['status'] == 'matched']
@@ -36,6 +36,18 @@ def compare(session, request):
         raise ValueError('请重新运行模拟时段内有正负荷的单源污染事件')
     if metric == 'ammonia' and p['pollutant_type'] == 'cbod':
         raise ValueError('当前模型中 CBOD 排放不能直接作为氨氮源，请改用氨氮排放或核对溶解氧')
+    effective_load = float(p['load_kg'] if load_kg is None else load_kg)
+    effective_start = float(p['source_start_h'] if source_start_h is None else source_start_h)
+    effective_duration = float(p['duration_min'] if duration_min is None else duration_min)
+    if (not all(np.isfinite([effective_load, effective_start, effective_duration]))
+            or effective_load <= 0 or effective_start < 0 or effective_duration <= 0):
+        raise ValueError('负荷须为正数，排放开始时刻须为非负，持续时间须为正数')
+    if effective_start >= p['simulation_hours']:
+        raise ValueError('排放开始时刻须早于当前模拟时长')
+    overridden = bool(
+        (load_kg is not None and abs(effective_load - float(p['load_kg'])) > 1e-12) or
+        (source_start_h is not None and abs(effective_start - float(p['source_start_h'])) > 1e-12) or
+        (duration_min is not None and abs(effective_duration - float(p['duration_min'])) > 1e-12))
     positions = [p['chainage_m'], *request.alternatives_m]
     grid = np.asarray(current.chainage)
     if any(not grid[0] <= x <= grid[-1] for x in positions):
@@ -47,16 +59,24 @@ def compare(session, request):
     steps = diag.get('transport_steps_upper_bound')
     if not steps or not diag.get('requested_dt_s'):
         raise ValueError('缺少计算量记录，请重新运行污染事件')
-    # 当前场直接读取。新增求解包括零负荷和每个备选，时间网格与排放边界完全相同。
+    # 当前场直接读取（未改假设时保持兼容）。新增求解包括零负荷和每个备选；
+    # 修改负荷/时段假设时所有有源情景按同一假设重算，当前源不再沿用旧缓存值。
     total = steps * (1 + len(request.alternatives_m))
     if total > 200_000 or total * len(grid) > 50_000_000:
         raise ValueError('联合计算量过大，请减少候选或缩短模拟时长后重跑')
     fixed = {key: p[key] for key in keys}
+    fixed['duration_min'] = effective_duration
+    fixed['source_start_h'] = effective_start
 
     def predict(x, load):
         field = solve_water_quality(state.config, state.hydro_result, **fixed,
                                     chainage_m=x, load_kg=load, dt_s=diag['requested_dt_s'])
-        if not np.array_equal(field.chainage, grid) or not np.array_equal(field.t, current.t):
+        if not np.array_equal(field.chainage, grid):
+            raise ValueError('新旧水质网格不一致，请重新运行污染事件')
+        if overridden:
+            if field.t[0] > float(np.min(times)) + 1e-9 or field.t[-1] < float(np.max(times)) - 1e-9:
+                raise ValueError('修改后的模拟时段未覆盖配准观测时段，请核对排放时间或重跑水动力/污染事件')
+        elif not np.array_equal(field.t, current.t):
             raise ValueError('新旧时空网格不一致，请重新运行污染事件')
         return sample_water_quality(field, times, xs, metric)
 
@@ -78,9 +98,11 @@ def compare(session, request):
             worst={**rows[worst], 'simulated_mgL': float(predicted[worst])}))
 
     record('零负荷', baseline)
-    record('当前源', np.array([r['simulated_mgL'] for r in rows]), positions[0], nodes[0])
+    current_predicted = (predict(positions[0], effective_load) if overridden
+                         else np.array([r['simulated_mgL'] for r in rows]))
+    record('当前源', current_predicted, positions[0], nodes[0])
     for i, x in enumerate(request.alternatives_m, 1):
-        record(f'备选{i}', predict(x, p['load_kg']), x, nodes[i])
+        record(f'备选{i}', predict(x, effective_load), x, nodes[i])
     compatible = [s['label'] for s in scenarios if s['within']]
     if not compatible:
         verdict = '所有情景均超出容限。请复核背景浓度、负荷、时钟和流量。'
@@ -100,4 +122,4 @@ def compare(session, request):
         contrast.update(spread_mgL=float(spread[index]), values=[
             dict(label=scenarios[i]['label'], mgL=float(predictions[i][index])) for i in selected])
     return dict(scenarios=scenarios, verdict=verdict, contrast=contrast, matched=len(rows), constituent=metric,
-                tolerance_mgL=request.tolerance_mgL, load_kg=p['load_kg'], **fixed)
+                tolerance_mgL=request.tolerance_mgL, load_kg=effective_load, **fixed)

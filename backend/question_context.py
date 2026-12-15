@@ -364,10 +364,11 @@ def _rag(session,payload):
         'excerpt':snippet['text'],'notice':notice,'anchor':'rag-search'}
 
 
-def remember_comparison(session, result):
+def remember_comparison(session, result, *, validator=None, scope_extra=None):
     """仅保留本会话最近一次成功计算。客户端只能选择令牌，不能提交自己的误差表。"""
     ident = uuid4().hex
-    session._last_comparison = (ident, scope(session), deepcopy(result))
+    session._last_comparison = (ident, scope(session), deepcopy(result), validator,
+                                deepcopy(scope_extra or {}))
     return ident
 
 
@@ -375,6 +376,14 @@ def _latest_comparison(session, comparison_id):
     cached = getattr(session, '_last_comparison', None)
     if (not cached or cached[0] != comparison_id or cached[1] != scope(session)):
         raise HTTPException(409, '情景对照已更新，请重新运行对照并选择当前结果。')
+    validator = cached[3] if len(cached) > 3 else None
+    if callable(validator):
+        try:
+            valid = bool(validator(session))
+        except Exception:
+            valid = False
+        if not valid:
+            raise HTTPException(409, '情景对照的输入、预警、参考线或模型条件已变化，请重新运行对照并选择当前结果。')
     return cached[2]
 
 

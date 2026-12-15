@@ -124,16 +124,18 @@ def set_alignment(payload: AlignmentRequest, session: Session = Depends(get_excl
 
 
 @router.post('/alignment/compare')
-def compare_scenarios(payload: ComparisonRequest, session: Session = Depends(get_exclusive_session)):
+def compare_scenarios(payload: ComparisonRequest, session: Session = Depends(get_session)):
     from ..scenario_comparison import compare
-    if payload.revision != session.results_revision:
-        raise HTTPException(409, '当前项目结果已变化，请刷新配准结果后重新对照')
-    try:
-        from ..question_context import remember_comparison
-        result = compare(session, payload)
-        return {**result, 'comparison_id': remember_comparison(session, result)}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    # 一次受控计算：在处理器内持锁、完成即释放，避免响应发送后的锁尾；不自动重试。
+    with exclusive_session(session):
+        if payload.revision != session.results_revision:
+            raise HTTPException(409, '当前项目结果已变化，请刷新配准结果后重新对照')
+        try:
+            from ..question_context import remember_comparison
+            result = compare(session, payload)
+            return {**result, 'comparison_id': remember_comparison(session, result)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @router.get('/playback')
