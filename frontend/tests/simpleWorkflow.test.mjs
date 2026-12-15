@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {toSimpleSummary} from '../src/composables/useSimpleWorkflow.js'
+import {toSimpleSummary,simpleStepTip} from '../src/composables/useSimpleWorkflow.js'
 const state=(status={})=>({status,projectState:{current:null}})
 test('简易版区分未检测与已完成零预警，不依赖has_black_spots',()=>{
  assert.equal(toSimpleSummary(state({has_data:true})).warningPoints,null)
@@ -17,4 +17,26 @@ test('仿真身份和失败、部分AI结果保持真实状态',()=>{
  for(const status of ['failed','partial'])assert.equal(toSimpleSummary(state({analysis_status:status})).ai,status)
  const s=state();s.chatRunning=true;assert.equal(toSimpleSummary(s).ai,'loading')
  assert.equal(toSimpleSummary(state({analysis_done:true})).ai,'ready')
+})
+test('简易版步骤提示随数据、检测和密钥状态动态变化',()=>{
+ const noData=toSimpleSummary(state())
+ assert.match(simpleStepTip(noData,0),/S04/)
+ assert.match(simpleStepTip(noData,1),/第 1 步/)
+ const loaded=toSimpleSummary(state({has_data:true,rows:12}))
+ assert.match(simpleStepTip(loaded,0),/12 条记录/)
+ assert.match(simpleStepTip(loaded,1),/第 2 步运行基础筛查/)
+ assert.doesNotMatch(simpleStepTip(loaded,1),/已过期/)
+ const stale=toSimpleSummary(state({has_data:true,has_detection:true,detection_outdated:true}))
+ assert.match(simpleStepTip(stale,1),/原检测已过期/)
+ const ready=toSimpleSummary(state({has_data:true,has_detection:true,black_spot_count:2}))
+ assert.match(simpleStepTip(ready,1),/先选一个预警点/)
+ assert.match(simpleStepTip(ready,1,{hasKey:true}),/第 3 步/)
+ assert.match(simpleStepTip(ready,1,{hasKey:false}),/跳过 AI/)
+ assert.match(simpleStepTip(ready,2,{hasKey:true}),/确认后发送/)
+ assert.match(simpleStepTip(ready,2,{hasKey:false}),/未配置模型密钥/)
+ assert.match(simpleStepTip(ready,3),/保存计划/)
+ const zero=toSimpleSummary(state({has_data:true,has_detection:true,black_spot_count:0}))
+ assert.match(simpleStepTip(zero,1),/没有筛查预警/)
+ assert.match(simpleStepTip(ready,1,{chatRunning:true}),/正在核对/)
+ assert.match(simpleStepTip(ready,1,{loading:true}),/正在处理/)
 })
