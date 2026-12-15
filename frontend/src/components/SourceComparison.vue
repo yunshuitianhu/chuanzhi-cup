@@ -30,6 +30,7 @@ const candidateRows=ref((props.preview.candidates||[]).map(candidate=>{
     distance:candidate.reference_line?.distance_to_reference_m,
     screen_status:candidate.screen_status,
     unknowns:candidate.unknowns||[],
+    chainageEdited:false,needsReprojection:false,
   }
 }))
 const form=reactive({
@@ -119,10 +120,11 @@ const errors=computed(()=>{
   if(!selected.length)out.candidates='请选择至少1个可对照候选；线索、待核实和未确认候选不会自动纳入'
   if(selected.length>3)out.candidates='最多选择3个候选进行同批对照；系统不会静默截断候选'
   for(const row of selected){
+    if(!row.chainageEdited)continue
     const value=Number(row.chainage)
     const key='candidate:'+row.candidate_id
     if(row.chainage===''||!Number.isFinite(value)||value<0){
-      out[key]=`请填写候选「${row.name}」的模型对照桩号（m）`;continue
+      out[key]=`请填写候选「${row.name}」的模型对照桩号（m），或改由服务端按当前参考线重投影`;continue
     }
     if(modelRange.value&&(value<modelRange.value[0]||value>modelRange.value[1])){
       out[key]=`候选桩号须在当前模型水质网格 ${Number(Number(modelRange.value[0]).toPrecision(6))}–${Number(Number(modelRange.value[1]).toPrecision(6))} m 内；请编辑候选桩号`
@@ -131,13 +133,15 @@ const errors=computed(()=>{
   if(!form.confirmed)out.confirmed='请明确确认候选、参考线/流向、时间时区、负荷假设与容限后再运行'
   return out
 })
-const formSnapshot=computed(()=>JSON.stringify({
-  form:{...form},
-  candidates:candidateRows.value.map(row=>({id:row.candidate_id,selected:row.selected,chainage:row.chainage})),
+const inputSnapshot=computed(()=>JSON.stringify({
+  form:{...form,confirmed:false},
+  candidates:candidateRows.value.map(row=>({id:row.candidate_id,selected:row.selected,
+    chainage:row.chainage,edited:row.chainageEdited})),
   preview:[props.preview.scope?.data_version,props.preview.scope?.alignment_fingerprint,
     props.preview.scope?.candidate_input_digest,props.preview.warning?.sample_id],
   csv:(props.candidatesCsv||'').trim(),
 }))
+const formSnapshot=computed(()=>JSON.stringify({input:inputSnapshot.value,confirmed:form.confirmed}))
 const firstError=computed(()=>{
   const keys=Object.keys(errors.value)
   if(!keys.length)return ''
@@ -167,19 +171,43 @@ function invalidate(message=true){
   result.value=null;error.value=''
   if(wasActive&&message)stale.value=true
 }
-watch(formSnapshot,(next,prev)=>{
-  if(prev===undefined)return
+watch(inputSnapshot,(next,prev)=>{
+  if(prev===undefined||next===prev)return
+  invalidate(true)
+  if(form.confirmed)form.confirmed=false
+},{flush:'sync'})
+watch(()=>form.confirmed,(next,prev)=>{
+  if(prev===undefined||next===prev)return
   if(submitting.value||result.value||activeRequest)invalidate(true)
+},{flush:'sync'})
+watch(()=>form.referencePathText,(next,prev)=>{
+  if(prev===undefined||next===prev)return
+  for(const row of candidateRows.value){
+    if(!row.chainageEdited){
+      row.chainage=''
+      row.projectedChainage=null
+      row.needsReprojection=true
+    }
+  }
 },{flush:'sync'})
 watch(()=>[store.workspaceRevision,store.projectState.current?.id,store.status.analysis_revision,
   store.status.results_revision],()=>invalidate(true))
 function currentCsv(){return (props.candidatesCsv||'').trim()}
+function selectedPayload(){
+  return candidateRows.value.filter(row=>row.selected).map(row=>{
+    const item={candidate_id:row.candidate_id}
+    if(row.chainageEdited){
+      const value=Number(row.chainage)
+      if(Number.isFinite(value)){item.chainage_m=value;item.position_edited=true}
+    }
+    return item
+  })
+}
 function captureContext(){
   const workspace=store.workspaceRevision,projectId=store.projectState.current?.id??null
   const analysisRevision=store.status.analysis_revision??0,resultsRevision=store.status.results_revision??0
   const snapshot=formSnapshot.value,csv=currentCsv()
-  const selected=candidateRows.value.filter(row=>row.selected).map(row=>({
-    candidate_id:row.candidate_id,chainage_m:Number(row.chainage)}))
+  const selected=selectedPayload()
   const sampleId=props.preview.warning?.sample_id
   return {
     workspace,projectId,analysisRevision,resultsRevision,sampleId,snapshot,csv,
@@ -193,8 +221,14 @@ function captureContext(){
     monitoringTimezone:form.monitoringTimezone.trim(),
     referenceNote:form.referenceNote.trim(),
     timeOffset:Number(form.timeOffsetSeconds),
+    maxDistanceM:Number(reference.value.max_distance_m??50),
+    ambiguityM:Number(reference.value.ambiguity_m??5),
+    maxSpeedMps:Number(reference.value.max_speed_mps??10),
+    constituent:reference.value.constituent==='do'?'do':'ammonia',
     loadKg:Number(form.loadKg),sourceStartH:Number(form.sourceStartH),durationMin:Number(form.durationMin),
     toleranceMgL:Number(form.toleranceMgL),toleranceBasis:form.toleranceBasis.trim(),
+    deltaToleranceMgL:form.deltaToleranceMgL.trim()?Number(form.deltaToleranceMgL):null,
+    absoluteFitBasis:form.absoluteFitBasis.trim()||null,
     current:()=>!disposed&&!store.switchingProject&&workspace===store.workspaceRevision
       &&projectId===(store.projectState.current?.id??null)
       &&analysisRevision===(store.status.analysis_revision??0)
@@ -228,22 +262,20 @@ async function run(){
       reference_path:captured.referencePath,
       model_origin:captured.modelOrigin,
       monitoring_timezone:captured.monitoringTimezone,
-      time_offset_s:Number(form.timeOffsetSeconds),
-      max_distance_m:Number(reference.value.max_distance_m??50),
-      ambiguity_m:Number(reference.value.ambiguity_m??5),
-      max_speed_mps:Number(reference.value.max_speed_mps??10),
+      time_offset_s:captured.timeOffset,
+      max_distance_m:captured.maxDistanceM,
+      ambiguity_m:captured.ambiguityM,
+      max_speed_mps:captured.maxSpeedMps,
       confirmed:true,
       reference_note:captured.referenceNote,
-      constituent:reference.value.constituent==='do'?'do':'ammonia',
+      constituent:captured.constituent,
     },
     load_kg:captured.loadKg,source_start_h:captured.sourceStartH,duration_min:captured.durationMin,
     tolerance_mgL:captured.toleranceMgL,tolerance_basis:captured.toleranceBasis,
     confirmed:true,
   }
-  const deltaText=form.deltaToleranceMgL.trim()
-  if(deltaText)body.delta_tolerance_mgL=Number(deltaText)
-  const absText=form.absoluteFitBasis.trim()
-  if(absText)body.absolute_fit_basis=absText
+  if(captured.deltaToleranceMgL!==null)body.delta_tolerance_mgL=captured.deltaToleranceMgL
+  if(captured.absoluteFitBasis!==null)body.absolute_fit_basis=captured.absoluteFitBasis
   if(captured.csv)body.candidates_csv=captured.csv
   try{
     const data=await api.sourceComparison(body,controller.signal,()=>{if(token===requestToken)waiting.value=true})
@@ -272,6 +304,10 @@ function toggleCandidate(row,event){
   }
   row.selected=event.target.checked
   error.value=''
+}
+function markChainageEdited(row){
+  row.chainageEdited=true
+  row.needsReprojection=false
 }
 function fmt(value,digits=5){
   if(value===null||value===undefined||!Number.isFinite(Number(value)))return '—'
@@ -308,11 +344,14 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
             :data-candidate-id="row.candidate_id" @change="toggleCandidate(row,$event)" />
           <span><strong>{{row.name}}</strong> · {{row.source_kind_label}}</span>
         </label>
-        <span class="meta">参考线投影 {{fmt(row.projectedChainage,6)}} m · 距参考线 {{fmt(row.distance,3)}} m · 来源：{{row.source}}</span>
+        <span class="meta">阶段A参考线投影 {{fmt(row.projectedChainage,6)}} m · 距参考线 {{fmt(row.distance,3)}} m · 来源：{{row.source}}</span>
+        <span v-if="row.needsReprojection" class="warning">参考线/流向已修改：该候选旧投影桩号已失效，将由服务端按当前参考线重新投影；如需人工假设桩号请直接填写。</span>
+        <span v-else-if="!row.chainageEdited&&row.eligibility.eligible" class="hint">未手动修改时，提交将省略桩号并由服务端按当前参考线重投影；直接填写则作为显式人工编辑桩号。</span>
         <span v-if="!row.eligibility.eligible" class="warning">不可自动纳入：{{row.eligibility.reason}}</span>
-        <label v-if="row.eligibility.eligible" class="inline-field">模型对照桩号 m
+        <label v-if="row.eligibility.eligible" class="inline-field">模型对照桩号 m（留空=服务端重投影）
           <input :id="'cmp-candidate-'+row.candidate_id" type="number" step="any" min="0" v-model="row.chainage"
-            :disabled="submitting" aria-label="候选对照桩号" />
+            :disabled="submitting" aria-label="候选对照桩号" placeholder="留空则由服务端按当前参考线重投影"
+            @input="markChainageEdited(row)" />
         </label>
         <p v-if="row.selected&&attempted&&errors['candidate:'+row.candidate_id]" role="alert" class="field-error">
           {{errors['candidate:'+row.candidate_id]}}
@@ -423,7 +462,10 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <p class="hint">基线：{{result.tolerance?.baseline_definition}}</p>
         <p class="hint">容限：{{result.tolerance?.mgL}} mg/L（{{result.tolerance?.basis}}）· 绝对拟合质量：{{result.tolerance?.absolute_fit_quality?.notice}}</p>
         <p class="hint">{{result.tolerance?.relative_error_difference?.notice}}</p>
-        <p class="hint">ΔRMSE 容限：{{result.tolerance?.relative_error_difference?.delta_tolerance_mgL ?? '未单独指定（仅报告ΔRMSE）'}}</p>
+        <p class="hint">ΔRMSE 容限：{{result.tolerance?.relative_error_difference?.delta_tolerance_mgL ?? '未单独指定（仅报告ΔRMSE）'}} · 相对并列规则：{{result.grouping_rule}}</p>
+        <p v-if="result.relative_groups?.length" class="hint">相对并列分组：
+          <span v-for="group in result.relative_groups" :key="group.group_id" class="reason">组{{group.group_id}}「{{group.labels.join('、')}}」RMSE差 {{fmt(group.rmse_spread_mgL)}} mg/L{{group.tied?'（组内并列）':''}}；</span>
+        </p>
         <section class="evidence" aria-label="固定观测集合与剔除原因">
           <h4>固定观测集合、绝对误差与覆盖</h4>
           <p>匹配数 n = <strong>{{result.evidence?.matched}}</strong> / 总记录 {{result.evidence?.records}} · 剔除 {{result.evidence?.excluded}} · 指标 {{result.evidence?.metric}}（mg/L） · 固定观测集合摘要 <code>{{result.evidence?.matched_set_digest}}</code></p>
@@ -435,6 +477,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
           <p>时间覆盖（排放前/中/后）：{{result.evidence?.time_coverage?.pre_emission_records ?? 0}} / {{result.evidence?.time_coverage?.during_emission_records ?? 0}} / {{result.evidence?.time_coverage?.post_emission_records ?? 0}} · 排放时段 {{fmt(result.evidence?.time_coverage?.emission_window_h?.[0],4)}}–{{fmt(result.evidence?.time_coverage?.emission_window_h?.[1],4)}} h · 匹配时间范围 {{fmt(result.evidence?.time_coverage?.matched_min_time_h,4)}}–{{fmt(result.evidence?.time_coverage?.matched_max_time_h,4)}} h</p>
           <p>空间覆盖：相对当前源上游 {{result.evidence?.space_coverage?.upstream ?? 0}} / 同位 {{result.evidence?.space_coverage?.at_position ?? 0}} / 下游 {{result.evidence?.space_coverage?.downstream ?? 0}}；观测桩号范围 {{fmt(result.evidence?.space_coverage?.chainage_min_m,5)}}–{{fmt(result.evidence?.space_coverage?.chainage_max_m,5)}} m</p>
           <p v-if="result.evidence?.metric_coverage">指标范围：{{fmt(result.evidence.metric_coverage.min_measured_mgL)}}–{{fmt(result.evidence.metric_coverage.max_measured_mgL)}} {{result.evidence.metric_coverage.unit}}（均值 {{fmt(result.evidence.metric_coverage.mean_measured_mgL)}}，n={{result.evidence.metric_coverage.matched_n}}）</p>
+          <p v-if="result.evidence?.comparison_metrics">当前源有效假设指标：RMSE {{fmt(result.evidence.comparison_metrics.rmse_mgL)}} mg/L · MAE {{fmt(result.evidence.comparison_metrics.mae_mgL)}} mg/L · 偏差 {{fmt(result.evidence.comparison_metrics.bias_mgL)}} mg/L（{{result.evidence.comparison_metrics.notice}}）</p>
           <p>质控与有效性：{{flagText(result.quality_control?.matched_flag_counts)}} · 质控复核记录 [{{idsText(result.quality_control?.matched_review_record_ids)}}]</p>
           <p class="hint">{{result.quality_control?.notice}}</p>
         </section>

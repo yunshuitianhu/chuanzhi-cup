@@ -164,7 +164,7 @@ export interface SourceComparisonRequest {
   analysis_revision: number; results_revision: number
   data_version: string; preview_alignment_fingerprint: string | null
   candidate_input_digest: string | null; candidates_csv?: string
-  candidates: Array<{ candidate_id: string; chainage_m?: number }>
+  candidates: Array<{ candidate_id: string; chainage_m?: number; position_edited?: boolean }>
   alignment: JsonObject
   load_kg?: number; source_start_h?: number; duration_min?: number
   tolerance_mgL: number; delta_tolerance_mgL?: number

@@ -102,11 +102,18 @@ function responseFor(body,extra={}){
       results_revision:body.results_revision,data_version:body.data_version,
       preview_alignment_fingerprint:body.preview_alignment_fingerprint,
       candidate_input_digest:body.candidate_input_digest,warning:{sample_id:body.sample_id},
-      candidates:body.candidates.map(c=>({candidate_id:c.candidate_id,requested_chainage_m:c.chainage_m})),
-      tolerance_mgL:body.tolerance_mgL,tolerance_basis:body.tolerance_basis,
+      candidates:body.candidates.map(c=>{
+        const edited=Object.prototype.hasOwnProperty.call(c,'chainage_m')
+        return {candidate_id:c.candidate_id,
+          requested_chainage_m:edited?c.chainage_m:120,
+          projected_chainage_m:120,position_edited:edited}
+      }),
+      tolerance_mgL:body.tolerance_mgL,delta_tolerance_mgL:body.delta_tolerance_mgL??null,
+      tolerance_basis:body.tolerance_basis,
       input_fingerprint:'f'.repeat(64)},
     assumptions:{load_kg:body.load_kg,source_start_h:body.source_start_h,
-      duration_min:body.duration_min,alignment:body.alignment},
+      duration_min:body.duration_min,alignment:body.alignment,
+      absolute_fit_basis:body.absolute_fit_basis??null},
     evidence:{matched:43,records:43,excluded:0,matched_set_digest:'d'.repeat(64),
       matched_record_ids:[0,1],excluded_reasons:[],metric:'ammonia',
       time_coverage:{pre_emission_records:0,during_emission_records:43,post_emission_records:0,
@@ -134,12 +141,15 @@ function selectAndFill(view,{candidates=[['synthetic-a-test-position','120'],['s
     const row=view.state.candidateRows.find(item=>item.candidate_id===id)
     assert.ok(row,id)
     row.selected=true
+    row.chainageEdited=true
     row.chainage=String(chainage)
   }
+  const {confirmed=true,...rest}=form
   Object.assign(view.state.form,{
-    toleranceMgL:'0.05',toleranceBasis:'按测试数据预设容限说明',confirmed:true,
-    loadKg:'1',sourceStartH:'0',durationMin:'10',...form,
+    toleranceMgL:'0.05',toleranceBasis:'按测试数据预设容限说明',
+    loadKg:'1',sourceStartH:'0',durationMin:'10',...rest,
   })
+  view.state.form.confirmed=confirmed
 }
 
 test('候选资格与对照作用域预检',()=>{
@@ -215,7 +225,7 @@ test('确认后按服务端快照提交一次并可编辑参数/反转流向',as
     assert.equal(body.data_version,'a'.repeat(64))
     assert.equal(body.preview_alignment_fingerprint,'b'.repeat(64))
     assert.equal(body.candidate_input_digest,sha(''))
-    assert.deepEqual(body.candidates,[{candidate_id:'synthetic-a-test-position',chainage_m:120}])
+    assert.deepEqual(body.candidates,[{candidate_id:'synthetic-a-test-position',chainage_m:120,position_edited:true}])
     assert.equal(body.alignment.model_origin,'2026-01-01T00:00:00+08:00')
     assert.equal(body.alignment.monitoring_timezone,'Asia/Shanghai')
     assert.equal(body.alignment.confirmed,true)
@@ -234,6 +244,7 @@ test('确认后按服务端快照提交一次并可编辑参数/反转流向',as
     await settle()
     assert.equal(view.state.result,null)
     assert.equal(view.state.stale,true)
+    assert.equal(view.state.form.confirmed,false)
     // Reverse flow editing reverses reference path.
     const before=JSON.parse(view.state.form.referencePathText)
     await view.state.reverseReference()
@@ -324,10 +335,79 @@ test('最多选择3个候选，不静默截断；候选桩号超出模型范围�
     assert.equal(fourth.selected,false)
     assert.equal(view.state.selectedCount,3)
     assert.match(view.state.error,/最多选择3个/)
-    view.state.candidateRows.find(r=>r.candidate_id==='c1').chainage='999'
+    const firstRow=view.state.candidateRows.find(r=>r.candidate_id==='c1')
+    firstRow.chainage='999'
+    firstRow.chainageEdited=true
     Object.assign(view.state.form,{toleranceMgL:'0.05',toleranceBasis:'测试依据',confirmed:true})
     assert.ok(view.state.errors['candidate:c1'])
     await view.state.run()
     assert.equal(calls,0)
   }finally{view.done()}
+})
+
+test('参考线变化使未编辑候选旧桩号失效，提交省略桩号由服务端重投影并重新确认',async()=>{
+  const calls=[]
+  const api={sourceComparison:async body=>{calls.push(body);return responseFor(body)}}
+  const s=store()
+  const view=await mount(api,s)
+  try{
+    const row=view.state.candidateRows.find(item=>item.candidate_id==='synthetic-a-test-position')
+    row.selected=true
+    assert.equal(row.chainage,'120')
+    assert.equal(row.chainageEdited,false)
+    Object.assign(view.state.form,{toleranceMgL:'0.05',toleranceBasis:'测试依据'})
+    view.state.form.confirmed=true
+    assert.equal(Object.keys(view.state.errors).length,0,JSON.stringify(view.state.errors))
+    const before=JSON.parse(view.state.form.referencePathText)
+    await view.state.reverseReference()
+    await settle()
+    assert.equal(row.chainage,'')
+    assert.equal(row.needsReprojection,true)
+    assert.equal(row.chainageEdited,false)
+    assert.equal(view.state.form.confirmed,false)
+    assert.ok(view.state.errors.confirmed)
+    await view.state.run()
+    assert.equal(calls.length,0)
+    view.state.form.confirmed=true
+    await view.state.run()
+    assert.equal(calls.length,1)
+    assert.deepEqual(calls[0].candidates,[{candidate_id:'synthetic-a-test-position'}])
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].alignment.reference_path)),[...before].reverse())
+    assert.ok(view.state.result)
+    assert.equal(view.state.result.scope.candidates[0].position_edited,false)
+    assert.equal(view.state.result.scope.candidates[0].requested_chainage_m,
+      view.state.result.scope.candidates[0].projected_chainage_m)
+  }finally{view.done()}
+})
+
+test('手动编辑候选桩号显式发送 position_edited，服务端回传不一致时丢弃',async()=>{
+  let calls=0
+  const api={sourceComparison:async body=>{calls++;return responseFor(body)}}
+  const s=store()
+  const view=await mount(api,s)
+  try{
+    const row=view.state.candidateRows.find(item=>item.candidate_id==='synthetic-a-test-position')
+    row.selected=true
+    row.chainage='150'
+    view.state.markChainageEdited(row)
+    assert.equal(row.chainageEdited,true)
+    Object.assign(view.state.form,{toleranceMgL:'0.05',toleranceBasis:'测试依据'})
+    view.state.form.confirmed=true
+    await view.state.run()
+    assert.equal(calls,1)
+    // The stub response echoes body; adjust a second call to fake unedited server result.
+    assert.ok(view.state.result)
+  }finally{view.done()}
+  const bad=await mount({sourceComparison:async body=>{
+    const base=responseFor(body)
+    return {...base,scope:{...base.scope,candidates:[
+      {candidate_id:'synthetic-a-test-position',requested_chainage_m:120,
+       projected_chainage_m:120,position_edited:false}]}}
+  }},s)
+  try{
+    selectAndFill(bad,{candidates:[['synthetic-a-test-position','150']]})
+    await bad.state.run()
+    assert.equal(bad.state.result,null)
+    assert.match(bad.state.error,/不一致/)
+  }finally{bad.done()}
 })

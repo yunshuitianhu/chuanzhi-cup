@@ -55,15 +55,23 @@ export function comparisonMatches(response, captured) {
   for (let i = 0; i < captured.candidates.length; i++) {
     const a = scope.candidates[i], b = captured.candidates[i]
     if (a?.candidate_id !== b.candidate_id) return false
-    if (Math.abs(Number(a?.requested_chainage_m) - Number(b.chainage_m)) > 1e-9) return false
+    if (b.chainage_m !== undefined) {
+      if (a?.position_edited !== true) return false
+      if (Math.abs(Number(a?.requested_chainage_m) - Number(b.chainage_m)) > 1e-9) return false
+    } else {
+      if (a?.position_edited !== false) return false
+      if (Math.abs(Number(a?.requested_chainage_m) - Number(a?.projected_chainage_m)) > 1e-9) return false
+    }
   }
   if (Number(scope.tolerance_mgL) !== captured.toleranceMgL) return false
   if (scope.tolerance_basis !== captured.toleranceBasis) return false
+  if ((scope.delta_tolerance_mgL ?? null) !== (captured.deltaToleranceMgL ?? null)) return false
   const assumptions = response.assumptions
   if (!assumptions || typeof assumptions !== 'object') return false
   if (Number(assumptions.load_kg) !== captured.loadKg) return false
   if (Number(assumptions.source_start_h) !== captured.sourceStartH) return false
   if (Number(assumptions.duration_min) !== captured.durationMin) return false
+  if ((assumptions.absolute_fit_basis ?? null) !== (captured.absoluteFitBasis ?? null)) return false
   const alignment = assumptions.alignment
   if (!alignment || typeof alignment !== 'object') return false
   if (JSON.stringify(alignment.reference_path) !== JSON.stringify(captured.referencePath)) return false
@@ -71,6 +79,11 @@ export function comparisonMatches(response, captured) {
   if (alignment.monitoring_timezone !== captured.monitoringTimezone) return false
   if (Number(alignment.time_offset_s) !== captured.timeOffset) return false
   if (alignment.reference_note !== captured.referenceNote) return false
+  if (Number(alignment.max_distance_m) !== captured.maxDistanceM) return false
+  if (Number(alignment.ambiguity_m) !== captured.ambiguityM) return false
+  if (Number(alignment.max_speed_mps) !== captured.maxSpeedMps) return false
+  if (alignment.constituent !== captured.constituent) return false
+  if (alignment.confirmed !== true) return false
   if (typeof response.absolute_fit_assessed !== 'boolean') return false
   return true
 }
