@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { numberText } from '../utils/mapInteraction'
+import ScenarioResults from './ScenarioResults.vue'
 
 const props = defineProps({ revision:{default:null}, modelBusy:Boolean })
 const emit = defineEmits(['updated'])
@@ -11,6 +12,30 @@ const audit=ref(null), result=ref(null), error=ref(''), busy=ref(false)
 const timezone=ref('Asia/Shanghai'), origin=ref(''), path=ref(''), note=ref(''), confirmed=ref(false)
 const offset=ref(0), distance=ref(50), ambiguity=ref(5), maxSpeed=ref(10), constituent=ref('ammonia')
 const start=ref(0), end=ref(1), reverse=ref(false)
+const alternatives=ref(''), tolerance=ref(''), comparison=ref(null), comparing=ref(false), comparisonError=ref('')
+const positions=computed(()=>alternatives.value.trim().split(/[,，;；\s]+/).map(v=>v ? Number(v) : NaN))
+const validComparison=computed(()=>positions.value.length<=3 && positions.value.every(x=>Number.isFinite(x) && x>=0)
+  && Number.isFinite(tolerance.value) && tolerance.value>0)
+watch([result, alternatives, tolerance, ()=>store.status.results_revision],()=>{
+  comparison.value=null
+  comparisonError.value=''
+  if(comparing.value) comparing.value=false
+}, {flush:'sync'})
+watch([()=>store.workspaceRevision,()=>props.revision],()=>{alternatives.value='';tolerance.value=''})
+async function compare() {
+  if(locked.value || !validComparison.value || !result.value)return
+  const token=generation, workspace=store.workspaceRevision, revision=result.value.revision
+  busy.value=true;comparing.value=true;comparison.value=null;comparisonError.value=''
+  try {
+    const data=await api.compareScenarios({revision, alternatives_m:positions.value,
+      tolerance_mgL:tolerance.value},controller?.signal)
+    if(!disposed && token===generation && comparing.value && workspace===store.workspaceRevision)comparison.value=data
+  } catch(e) {
+    if(token===generation && comparing.value && e.name!=='AbortError')comparisonError.value=e.message
+  } finally {
+    if(token===generation){busy.value=false;comparing.value=false}
+  }
+}
 const locked=computed(()=>busy.value || props.modelBusy || store.chatRunning || store.loading || !store.ready)
 const labels={matched:'可作情景对照',invalid_time:'时间无效',invalid_gps:'GPS无效或非原始',gps_jump:'航速异常线索',
   off_reference:'距参考线过远',ambiguous_position:'位置有歧义',outside_time:'超出模拟时段',outside_chainage:'超出模型桩号',
@@ -113,6 +138,23 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
       <p v-if="result.summary.comparison">情景对照 RMSE {{numberText(result.summary.comparison.rmse_mgL,4)}} mg/L；平均偏差 {{numberText(result.summary.comparison.bias_mgL,4)}} mg/L。</p>
       <p v-else>没有满足当前时空范围与质量规则的配对观测，不计算误差。</p>
       <p class="warning">{{result.summary.notice}}</p>
+      <section v-if="revision && confirmed && result.summary.matched>=3" class="joint">
+        <h3>比较不同排放位置</h3>
+        <p>沿用当前排放量、时段和水动力，另算零负荷与 1–3 个备选桩号。每次只设一个源。请填写已核对的上游起算位置，不使用企业直线距离。</p>
+        <div class="fields">
+          <label>备选桩号（m，逗号分隔）
+            <input v-model="alternatives" :disabled="locked" placeholder="例如 150，380" />
+          </label>
+          <label>可接受的 RMSE 上限（mg/L）
+            <input v-model.number="tolerance" :disabled="locked" type="number" min="0" step="any" placeholder="按测量与模型误差预先设定" />
+          </label>
+        </div>
+        <p v-if="alternatives && !validComparison">请输入 1–3 个非负桩号和大于零的误差容限。</p>
+        <button type="button" :disabled="locked || !validComparison" @click="compare">{{comparing?'正在计算各情景…':'运行同批观测对照'}}</button>
+        <p v-if="comparisonError" role="alert">{{comparisonError}}</p>
+        <ScenarioResults v-if="comparison" :data="comparison" />
+      </section>
+      <p v-else>联合对照需要当前污染模拟、已确认的配准和至少三条有效观测。</p>
       <div class="table-scroll"><table><thead><tr><th>记录</th><th>状态</th><th>相对时间 h</th><th>桩号 m</th><th>观测 mg/L</th><th>模拟 mg/L</th></tr></thead>
         <tbody><tr v-for="row in result.rows.slice(0,20)" :key="row.record_id"><td>{{row.record_id}}</td><td>{{labels[row.status] || row.status}}</td><td>{{numberText(row.time_h,4)}}</td><td>{{numberText(row.chainage_m,1)}}</td><td>{{numberText(row.measured_mgL,3)}}</td><td>{{numberText(row.simulated_mgL,3)}}</td></tr></tbody>
       </table></div>
@@ -122,6 +164,8 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
 </template>
 
 <style scoped>
+.joint { margin:16px 0; padding:16px; border:1px solid var(--c-border); border-radius:10px; background:var(--c-surface); }
+.joint button:not(:disabled) { color:var(--c-accent); border-color:currentColor; }
 .alignment { margin-top:20px; padding:18px; background:var(--c-surface-2); border:1px solid var(--c-border); border-radius:9px; color:var(--c-sub); font-size: var(--font-label); line-height:1.8; }
 h3 { margin:0 0 10px; color:var(--c-ink); font-size: var(--font-body); }
 p { margin:8px 0; }

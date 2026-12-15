@@ -284,6 +284,8 @@ export const api = {
   cruiseReference: (params, signal) => request('/river/alignment/reference?'+new URLSearchParams(params), {signal}),
   /** @param {JsonObject} body @param {AbortSignal} [signal] */
   setCruiseAlignment: (body, signal) => request('/river/alignment', {method:'POST',body,signal}),
+  /** @param {{alternatives_m:number[], tolerance_mgL:number, revision:number}} body @param {AbortSignal} [signal] */
+  compareScenarios: (body, signal) => request('/river/alignment/compare', {method:'POST',body,signal}),
   riverParams: () => request('/river/params'),
   /** @returns {Promise<Blob>} */
   riverDocument: () => requestBlob('/river/export/document', {}),

@@ -12,6 +12,19 @@ const server=await createServer({configLoader:'runner',server:{middlewareMode:tr
 test.after(async()=>{await server.close()})
 const { default:RiverView }=await server.ssrLoadModule('/src/views/RiverView.vue')
 const { useSessionStore }=await server.ssrLoadModule('/src/stores/session.js')
+test('联合对照展示零值、负增益和情景无法区分的边界',async()=>{
+  const {default:Results}=await server.ssrLoadModule('/src/components/ScenarioResults.vue')
+  const point={record_id:0,time_h:0,chainage_m:200,measured_mgL:0}
+  const row={label:'零负荷',requested_m:null,effective_m:null,rmse_mgL:0,gain_mgL:0,within:true,
+    worst:{...point,simulated_mgL:0}}
+  const data={verdict:'无法区分',matched:3,constituent:'do',pollutant_type:'ammonia',load_kg:1,
+    source_start_h:0,duration_min:5,tolerance_mgL:.1,contrast:null,scenarios:[row]}
+  const render=()=>renderToString(createSSRApp(Results,{data}))
+  assert.match(await render(),/无法区分[\s\S]*溶解氧[\s\S]*#0 · 0 → 0[\s\S]*没有预测差异/)
+  data.scenarios.push({...row,label:'备选1',requested_m:101,effective_m:100,rmse_mgL:.02,gain_mgL:-.02})
+  data.contrast={...point,spread_mgL:.02,values:[{label:'备选1',mgL:.02}]}
+  assert.match(await render(),/101 → 100[\s\S]*-0.02[\s\S]*优先复核记录 #0[\s\S]*备选1 0.02/)
+})
 test('河道模型默认显示流程入口，无数据也能打开对应的手工建模和污染事件控件',async()=>{
   const pinia=createPinia(),app=createSSRApp(RiverView);app.use(pinia)
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/river',name:'river',component:{render:()=>null}}]})
