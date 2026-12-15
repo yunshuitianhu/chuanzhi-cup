@@ -270,7 +270,7 @@ def _tolerance_block(request):
                                        else 'not_separately_specified_report_delta_rmse_only'),
             'basis': request.tolerance_basis,
             'notice': ('用户 RMSE 容限用于同批观测、同一模型条件下的情景相对比较；'
-                       '若提供 ΔRMSE 判别容限，则对容限内情景按相邻 RMSE 差值 <= ΔRMSE 容限分组判定并列/可区分，'
+                       '若提供 ΔRMSE 判别容限，则对容限内情景按组内最大 RMSE 差（全对差）<= ΔRMSE 容限分组判定并列/可区分，'
                        '并同时报告绝对 RMSE；不是统计显著性、概率、置信度或责任阈值，也不等同于绝对拟合质量结论。'),
         },
         'absolute_fit_quality': {
@@ -452,17 +452,19 @@ def _assess_outcome(scenarios, tolerance):
     groups = []
     if compatible:
         if delta is not None:
+            # Complete-linkage: each group's full RMSE span must fit within delta tolerance,
+            # avoiding transitive chaining (e.g. 0 / 0.6 / 1.2 with delta 0.7 must not all tie).
             ordered = sorted(enumerate(compatible), key=lambda pair: (float(pair[1]['rmse_mgL']), pair[0]))
             raw_groups = []
             for index, item in ordered:
-                if (not raw_groups
-                        or abs(float(item['rmse_mgL']) - float(raw_groups[-1][-1][1]['rmse_mgL']))
-                           > float(delta) + 1e-12):
-                    raw_groups.append([(index, item)])
-                else:
-                    raw_groups[-1].append((index, item))
+                if raw_groups:
+                    anchor = float(raw_groups[-1][0][1]['rmse_mgL'])
+                    if float(item['rmse_mgL']) - anchor <= float(delta) + 1e-12:
+                        raw_groups[-1].append((index, item))
+                        continue
+                raw_groups.append([(index, item)])
             raw_groups.sort(key=lambda group: min(index for index, _ in group))
-            grouping_rule = 'delta_rmse_tolerance_pairwise'
+            grouping_rule = 'delta_rmse_tolerance_min_anchor_max_span'
             for group in raw_groups:
                 items = [item for _, item in sorted(group, key=lambda pair: pair[0])]
                 groups.append(_group_record(items, True))
@@ -470,9 +472,15 @@ def _assess_outcome(scenarios, tolerance):
             grouping_rule = 'delta_tolerance_not_specified_all_within_grouped'
             groups = [_group_record(compatible, False)]
     else:
-        grouping_rule = 'delta_rmse_tolerance_pairwise' if delta is not None else 'delta_tolerance_not_specified'
+        grouping_rule = ('delta_rmse_tolerance_min_anchor_max_span' if delta is not None
+                         else 'delta_tolerance_not_specified')
     for index, group in enumerate(groups, 1):
         group['group_id'] = index
+    grouping_rule_label = (
+        '以剩余情景最小RMSE为锚顺序分组：每组从锚点起，组内最大RMSE差（全对差）不超过ΔRMSE判别容限；'
+        '新组由超出前一组锚点容限的剩余最小RMSE开始，不表示跨组任意两项均可区分。'
+        if delta is not None else
+        '未指定ΔRMSE判别容限：所有在用户RMSE容限内的情景按同一相对并列组处理。')
     tied_in_groups = any(group['tied'] for group in groups)
     if not compatible:
         return {
@@ -486,6 +494,7 @@ def _assess_outcome(scenarios, tolerance):
             'compatible_scenarios': [],
             'relative_groups': [],
             'grouping_rule': grouping_rule,
+            'grouping_rule_label': grouping_rule_label,
             'assessment_scope': tolerance['assessment_scope'],
             'conclusion': ('所有情景均超出用户设定容限，证据不足；请复核背景浓度、负荷、时钟、流量与模型条件；'
                            '不按最小 RMSE 选择来源，也不给出责任或概率。'),
@@ -504,6 +513,7 @@ def _assess_outcome(scenarios, tolerance):
                 'compatible_scenarios': _compatible_summaries(compatible),
                 'relative_groups': groups,
                 'grouping_rule': grouping_rule,
+                'grouping_rule_label': grouping_rule_label,
                 'assessment_scope': tolerance['assessment_scope'],
                 'conclusion': ('仅零负荷在用户设定容限内：保留无新增源假设；'
                                '不能据此排除其他排放或时段，也不给出责任或概率。'),
@@ -521,18 +531,27 @@ def _assess_outcome(scenarios, tolerance):
             'compatible_scenarios': _compatible_summaries(compatible),
             'relative_groups': groups,
             'grouping_rule': grouping_rule,
+            'grouping_rule_label': grouping_rule_label,
             'assessment_scope': tolerance['assessment_scope'],
             'conclusion': (f'仅{only["label"]}在用户设定容限内（相对比较{scope_note}）；'
                            '需独立时段或上下游同步采样复核，不构成来源认定、责任或概率。'),
         }
     if delta is not None and len(groups) > 1:
-        conclusion = (f'用户设定RMSE容限内有 {len(compatible)} 个情景；按ΔRMSE判别容限分为 {len(groups)} 组，'
-                      '组间相对差异超出判别容限，组内按该容限并列。不按最低 RMSE 选择来源，'
-                      '仍需独立时段或上下游同步采样复核，不给出责任或概率。')
+        conclusion = (f'用户设定RMSE容限内有 {len(compatible)} 个情景；按最小RMSE锚点与ΔRMSE判别容限分为 {len(groups)} 组，'
+                      '每组组内最大RMSE差不超过判别容限；分组不表示跨组任意两项均可区分。'
+                      '不按最低 RMSE 选择来源，仍需独立时段或上下游同步采样复核，不给出责任或概率。')
         if baseline_retained:
             conclusion += '零负荷在用户设定RMSE容限内，保留无新增源假设。'
         if not absolute:
             conclusion += '未提供观测误差估计或绝对拟合依据，仅报告相对比较结果。'
+        group_text = '；'.join(
+            f"组{group['group_id']}：" + '、'.join(group['labels'])
+            for group in groups)
+        verdict = (f"用户设定RMSE容限内情景按最小RMSE锚点与ΔRMSE判别容限分为 {len(groups)} 组（{group_text}）；"
+                   '组内最大RMSE差不超过判别容限；不表示跨组任意两项均可区分。'
+                   '不按最低 RMSE 选择来源。')
+        if baseline_retained:
+            verdict += '零负荷在容限内，保留无新增源假设。'
         return {
             'status': 'distinguishable_groups',
             'outcome': 'relative_groups_distinguishable',
@@ -544,7 +563,9 @@ def _assess_outcome(scenarios, tolerance):
             'compatible_scenarios': _compatible_summaries(compatible),
             'relative_groups': groups,
             'grouping_rule': grouping_rule,
+            'grouping_rule_label': grouping_rule_label,
             'assessment_scope': tolerance['assessment_scope'],
+            'verdict': verdict,
             'conclusion': conclusion,
         }
     suffix = '；零负荷同样可解释，保留无新增源假设。' if baseline_retained else '。'
@@ -559,6 +580,7 @@ def _assess_outcome(scenarios, tolerance):
         'compatible_scenarios': _compatible_summaries(compatible),
         'relative_groups': groups,
         'grouping_rule': grouping_rule,
+        'grouping_rule_label': grouping_rule_label,
         'assessment_scope': tolerance['assessment_scope'],
         'conclusion': ('多个情景在用户设定容限内且处于同一相对并列组，现有观测无法区分，并列显示；'
                        '不排序选出首选，不给出来源概率或责任。' + suffix),
@@ -576,7 +598,7 @@ def _group_record(items, delta_applied):
         'rmse_min_mgL': min(rmse),
         'rmse_max_mgL': max(rmse),
         'rmse_spread_mgL': max(rmse) - min(rmse),
-        'rule': ('pairwise_abs_rmse_difference_within_delta_tolerance' if delta_applied
+        'rule': ('all_pairwise_abs_rmse_differences_within_delta_tolerance' if delta_applied
                  else 'delta_tolerance_not_specified_all_within_grouped'),
     }
 
@@ -1024,7 +1046,8 @@ def run_source_comparison(session, request):
         result = {
             **base,
             **outcome,
-            'verdict': comparison['verdict'],
+            'verdict': outcome.get('verdict', comparison['verdict']),
+            'base_verdict': comparison['verdict'],
             'matched': comparison['matched'],
             'constituent': comparison['constituent'],
             'tolerance_mgL': comparison['tolerance_mgL'],

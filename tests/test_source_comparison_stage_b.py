@@ -489,6 +489,60 @@ class SourceComparisonStageBTests(unittest.TestCase):
         self.assertEqual(self.session.river_ui['alignment'], stored_alignment_before)
         self.assertEqual(self.session.results_revision, revision_before)
 
+    def test_min_anchor_grouping_chain_example_order_equality_and_zero_baseline(self):
+        from backend.source_comparison import _assess_outcome
+
+        def scenarios(values):
+            labels = ['零负荷', '当前源', '备选1']
+            roles = ['baseline', 'current_source', 'candidate']
+            return [{'label': labels[i], 'role': roles[i],
+                     'candidate_id': ('cand-1' if i == 2 else None),
+                     'candidate_name': ('候选1' if i == 2 else None),
+                     'rmse_mgL': value, 'within': True}
+                    for i, value in enumerate(values)]
+
+        def assess(values, delta):
+            tolerance = {
+                'relative_error_difference': {'delta_tolerance_mgL': delta},
+                'absolute_fit_basis_recorded': False,
+                'assessment_scope': 'relative_only',
+            }
+            return _assess_outcome(scenarios(values), tolerance)
+
+        # 1 / 1.08 / 1.16 with delta 0.10: min anchor 1.0 includes 1.08, but 1.16 starts a new group.
+        chain = assess([1.0, 1.08, 1.16], 0.10)
+        self.assertEqual(chain['outcome'], 'relative_groups_distinguishable')
+        self.assertEqual(len(chain['relative_groups']), 2)
+        grouped = [set(group['labels']) for group in chain['relative_groups']]
+        self.assertIn({'零负荷', '当前源'}, grouped)
+        self.assertIn({'备选1'}, grouped)
+        self.assertNotIn('无法按此条件区分', chain['verdict'])
+        self.assertIn('不表示跨组任意两项均可区分', chain['verdict'])
+        self.assertIn('不表示跨组任意两项均可区分', chain['conclusion'])
+        # Unordered input still groups by min RMSE anchors, not input order.
+        unordered = assess([1.16, 1.0, 1.08], 0.10)
+        self.assertEqual(unordered['outcome'], 'relative_groups_distinguishable')
+        self.assertEqual(len(unordered['relative_groups']), 2)
+        grouped_unordered = [set(group['labels']) for group in unordered['relative_groups']]
+        self.assertIn({'当前源', '备选1'}, grouped_unordered)
+        self.assertIn({'零负荷'}, grouped_unordered)
+        # Equality boundary <= delta stays in one group; just below splits.
+        equal = assess([1.0, 1.1], 0.10)
+        self.assertEqual(len(equal['relative_groups']), 1)
+        self.assertEqual(equal['outcome'], 'multiple_compatible')
+        self.assertTrue(equal['tied'])
+        split = assess([1.0, 1.1], 0.10 - 1e-4)
+        self.assertEqual(len(split['relative_groups']), 2)
+        self.assertEqual(split['outcome'], 'relative_groups_distinguishable')
+        # Zero-load retained in its anchor group and at hypothesis level.
+        zero = assess([1.0, 1.05, 1.2], 0.10)
+        self.assertEqual(len(zero['relative_groups']), 2)
+        self.assertTrue(zero['baseline_retained'])
+        self.assertIn('零负荷', zero['compatible_labels'])
+        self.assertIn('保留无新增源假设', zero['verdict'])
+        self.assertIn('保留无新增源假设', zero['conclusion'])
+        self.assertEqual(zero['assessment_scope'], 'relative_only')
+
     def test_delta_rmse_tolerance_controls_relative_tie_boundaries_and_zero_baseline(self):
         self.build_analytic_session(source=300.)
         preview = self.preview()
@@ -497,15 +551,16 @@ class SourceComparisonStageBTests(unittest.TestCase):
         self.assertTrue(base['tied'])
         self.assertEqual(len(base['relative_groups']), 1)
         values = sorted(s['rmse_mgL'] for s in base['scenarios'])
-        max_gap = max(values[i + 1] - values[i] for i in range(len(values) - 1))
-        # Equality boundary: largest adjacent RMSE gap equals delta tolerance -> one tied group.
-        at_equal = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=max_gap)
+        full_span = values[-1] - values[0]
+        # Equality boundary: full RMSE span equals delta tolerance -> one tied group.
+        at_equal = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=full_span)
         self.assertEqual(at_equal['outcome'], 'multiple_compatible')
         self.assertTrue(at_equal['tied'])
         self.assertEqual(len(at_equal['relative_groups']), 1)
-        self.assertEqual(at_equal['grouping_rule'], 'delta_rmse_tolerance_pairwise')
-        # Just below the gap: multiple distinguishable relative groups, no min-RMSE pick.
-        below = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=max_gap - 1e-4)
+        self.assertEqual(at_equal['grouping_rule'], 'delta_rmse_tolerance_min_anchor_max_span')
+        self.assertIn('最小RMSE为锚', at_equal['grouping_rule_label'])
+        # Just below the span: multiple groups; verdict must not contradict status.
+        below = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=full_span - 1e-4)
         self.assertEqual(below['status'], 'distinguishable_groups')
         self.assertEqual(below['outcome'], 'relative_groups_distinguishable')
         self.assertGreater(len(below['relative_groups']), 1)
@@ -514,8 +569,13 @@ class SourceComparisonStageBTests(unittest.TestCase):
         self.assertEqual(below['assessment_scope'], 'relative_only')
         self.assertFalse(below['absolute_fit_assessed'])
         self.assertNotIn('preferred', below)
-        # Just above the gap: one tied group again.
-        above = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=max_gap + 1e-4)
+        self.assertNotIn('无法按此条件区分', below['verdict'])
+        self.assertIn('判别容限', below['verdict'])
+        self.assertIn('不表示跨组任意两项均可区分', below['verdict'])
+        self.assertIn('不表示跨组任意两项均可区分', below['conclusion'])
+        self.assertIn('无法按此条件区分', below['base_verdict'])
+        # Just above the span: one tied group again.
+        above = self.compare(preview, tolerance_mgL=100., delta_tolerance_mgL=full_span + 1e-4)
         self.assertEqual(above['outcome'], 'multiple_compatible')
         self.assertTrue(above['tied'])
         self.assertEqual(len(above['relative_groups']), 1)
