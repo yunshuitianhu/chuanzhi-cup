@@ -1,0 +1,891 @@
+"""阶段D：只读 AI 来源复核上下文、过期/篡改拒绝、只读工具隔离、无Key/取消与受控输出保护。"""
+from __future__ import annotations
+
+from copy import deepcopy
+from types import SimpleNamespace
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import numpy as np
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from backend import side_chat as side_core
+from backend import investigations as core
+from backend.agent.loop import run_agent
+from backend.agent.progress import AgentRun, AgentStopped
+from backend.main import app
+from backend.project_codec import dump_project, load_project
+from backend.question_context import resolve_context
+from backend.retest_evidence import snapshot_evidence_digest, snapshot_hash
+from backend.session import STORE
+from backend.source_review import guard_answer
+from river_model.fixtures import analytic_observations, reference_fixture
+from river_model.observations import sample_water_quality
+from river_model.wq_engine import solve_water_quality
+from water_quality_mcp.src.water_quality_mcp.detection_support import DETECTION_VERSION
+from water_quality_mcp.src.water_quality_mcp.evidence import EVIDENCE_VERSION
+
+
+def alignment_config(**overrides):
+    data = {
+        'reference_path': [[0., 0.], [0., .00539]],
+        'model_origin': '2025-01-01T00:00:00+08:00',
+        'monitoring_timezone': 'Asia/Shanghai',
+        'time_offset_s': 0.,
+        'max_distance_m': 50.,
+        'ambiguity_m': 5.,
+        'max_speed_mps': 10.,
+        'confirmed': True,
+        'reference_note': '受控解析算例，赤道直线',
+        'constituent': 'ammonia',
+    }
+    data.update(overrides)
+    return data
+
+
+def _chunk(text=None, finish=None, calls=None):
+    delta = SimpleNamespace(content=text, tool_calls=None)
+    if calls:
+        delta.tool_calls = [
+            SimpleNamespace(index=index, id='call-' + item['name'],
+                            function=SimpleNamespace(name=item['name'],
+                                                     arguments=json.dumps(item.get('args') or {})))
+            for index, item in enumerate(calls)
+        ]
+    return SimpleNamespace(choices=[SimpleNamespace(finish_reason=finish, delta=delta)])
+
+
+def _stream(chunks, finish='stop'):
+    if isinstance(chunks, str):
+        chunks = [chunks]
+    out = []
+    for index, text in enumerate(chunks):
+        out.append(_chunk(text, finish if index == len(chunks) - 1 else None))
+    return out
+
+
+def _parse_sse(text):
+    events = []
+    event = None
+    for line in text.splitlines():
+        if line.startswith('event: '):
+            event = line[len('event: '):].strip()
+        elif line.startswith('data: '):
+            try:
+                payload = json.loads(line[len('data: '):])
+            except ValueError:
+                payload = {}
+            events.append((event, payload))
+            event = None
+    return events
+
+
+class CancelStream:
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.index = 0
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.index < len(self.chunks):
+            text = self.chunks[self.index]
+            self.index += 1
+            return _chunk(text, None)
+        raise AgentStopped('受控取消')
+
+    def close(self):
+        self.closed = True
+
+
+class SourceReviewStageDTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='stage-d-review-')
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {'WQ_PROJECT_HOME': str(Path(self.tmp.name) / 'home')})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self._new_session()
+
+    def _new_session(self):
+        self.sid = self.client.get('/api/session').headers['X-Session-Id']
+        self.headers = {'X-Session-Id': self.sid}
+        self.session = STORE.get(self.sid)
+        self.addCleanup(STORE.drop, self.sid)
+
+    def build_analytic_session(self, source=300., *, zero_observations=False, rows=None):
+        config, hydro, *_ = reference_fixture(nodes=50)
+        model = self.session.get_river_state()
+        model.config = config
+        model.hydro_result = hydro
+        model.wq_result = solve_water_quality(
+            config, hydro, chainage_m=300., load_kg=.5, duration_min=3.,
+            simulation_hours=.5, source_start_h=.03, wq_refinement=4,
+            output_interval_s=10.)
+        times = np.arange(180, 1441, 30) / 3600
+        xs = np.linspace(210, 400, len(times))
+        if zero_observations:
+            field = solve_water_quality(
+                config, hydro, chainage_m=300., load_kg=0., duration_min=3.,
+                simulation_hours=.5, source_start_h=.03, wq_refinement=4,
+                output_interval_s=10.)
+            values = sample_water_quality(field, times, xs, 'ammonia')
+        else:
+            values = analytic_observations(
+                times, xs, width=8., depth=1., speed=.25, source=source,
+                mass=.5, start=.03, duration=3., order=128)
+        if rows is not None:
+            times, xs, values = times[:rows], xs[:rows], values[:rows]
+        self.session.df = pd.DataFrame(dict(
+            datetime=pd.date_range('2025-01-01 00:03:00', periods=len(times), freq='30s'),
+            latitude=0., longitude=np.degrees(xs / 6371000.),
+            ammonia_nitrogen=values, dissolved_oxygen=7.0))
+        self.session.data_filename = 'synthetic_controlled.csv'
+        self.session.df.attrs['sample_meta'] = {
+            'id': 'T', 'data_kind': 'synthetic', 'title': '受控解析算例', 'version': 'test'}
+        self.session.df.attrs['data_identity'] = {'kind': 'synthetic'}
+        self.session.black_spots = pd.DataFrame([{
+            'black_score': 2.0, 'nemerow_raw': 2.0, 'severity': 'mild',
+            'severity_label': '预警', 'cluster_id': -1}], index=[0])
+        self.session.black_spots_json = json.dumps({
+            '算法版本': DETECTION_VERSION, '证据版本': EVIDENCE_VERSION})
+        self.session.river_ui = {'alignment': alignment_config()}
+        return model
+
+    def stage_a_preview(self):
+        response = self.client.post('/api/trace/source-candidates', headers=self.headers, json={
+            'sample_id': 0,
+            'project_id': self.session.project_id or None,
+            'analysis_revision': self.session.analysis_revision,
+            'results_revision': self.session.results_revision,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def stage_b_compare(self, preview, *, tolerance, delta=None, candidates=None):
+        scope = preview['scope']
+        if candidates is None:
+            ids = [c['candidate_id'] for c in preview['candidates'][:2]]
+            candidates = [
+                {'candidate_id': ids[0], 'chainage_m': 90., 'position_edited': True},
+                {'candidate_id': ids[1], 'chainage_m': 150., 'position_edited': True},
+            ]
+        body = {
+            'sample_id': 0,
+            'project_id': scope['project_id'],
+            'analysis_revision': scope['analysis_revision'],
+            'results_revision': scope['results_revision'],
+            'data_version': scope['data_version'],
+            'preview_alignment_fingerprint': scope['alignment_fingerprint'],
+            'candidate_input_digest': scope['candidate_input_digest'],
+            'candidates': candidates,
+            'tolerance_mgL': tolerance,
+            'tolerance_basis': '按受控解析算例预设的测试容限',
+            'confirmed': True,
+        }
+        if delta is not None:
+            body['delta_tolerance_mgL'] = delta
+        response = self.client.post('/api/trace/source-comparison', headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def prepare_b(self, *, source=300., zero_observations=False, rows=None, tolerance=100.):
+        self.build_analytic_session(source, zero_observations=zero_observations, rows=rows)
+        preview = self.stage_a_preview()
+        return self.stage_b_compare(preview, tolerance=tolerance)
+
+    def retest_preview(self, comparison_id, status=200):
+        response = self.client.post('/api/trace/source-retest', headers=self.headers,
+                                    json={'comparison_id': comparison_id})
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def create_review(self, stage, **extra):
+        body = {
+            'kind': 'source_review',
+            'project_id': self.session.project_id or None,
+            'analysis_revision': self.session.analysis_revision,
+            'results_revision': self.session.results_revision,
+            'stage': stage,
+            **extra,
+        }
+        response = self.client.post('/api/agent/context', headers=self.headers, json=body)
+        return response
+
+    def review(self, card):
+        return resolve_context(self.session, card['id'])['payload']['source_review']
+
+    def candidate_selector(self, preview):
+        return {
+            'sample_id': preview['scope']['warning']['sample_id'],
+            'candidate_input_digest': preview['scope']['candidate_input_digest'],
+        }
+
+    def side_thread(self, context_id):
+        response = self.client.post('/api/side/threads', headers=self.headers,
+                                    json={'context_id': context_id})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def side_chat(self, thread_id, chunks=None, *, message='请只读复核', stream_obj=None,
+                  key='controlled', factory_side_effect=None):
+        with patch('backend.side_chat.resolve_api_key', return_value=key), \
+             patch('backend.side_chat.OpenAI') as factory:
+            if factory_side_effect is not None:
+                factory.return_value.chat.completions.create.side_effect = factory_side_effect
+            elif stream_obj is not None:
+                factory.return_value.chat.completions.create.return_value = stream_obj
+            else:
+                factory.return_value.chat.completions.create.return_value = _stream(chunks)
+            response = self.client.post(
+                '/api/side/threads/' + thread_id + '/chat', headers=self.headers,
+                json={'message': message, 'request_id': str(uuid4())})
+            return response, factory
+
+    def main_run(self, card, streams, *, message='请只读复核', auto=False):
+        entry = resolve_context(self.session, card['id'])
+        run = AgentRun(self.session.analysis_revision, auto=False)
+        run.question_context = entry
+        run.readonly_review = True
+        with patch('backend.agent.loop.resolve_api_key', return_value='controlled'), \
+             patch('backend.agent.loop.OpenAI') as factory:
+            factory.return_value.chat.completions.create.side_effect = streams
+            frames = list(run_agent(self.session, message, auto=auto, run=run))
+            return frames, factory, run
+
+    # ---------------- D1 ----------------
+    def test_d1_candidate_context_prepare_only_synthetic_and_stale_tamper(self):
+        model = self.build_analytic_session(300.)
+        before_model = model.wq_result.ammonia.copy()
+        before_revision = self.session.results_revision
+        preview = self.stage_a_preview()
+        with patch('backend.agent.loop.run_agent', side_effect=AssertionError('chat forbidden')), \
+             patch('backend.side_chat.OpenAI', side_effect=AssertionError('LLM forbidden')), \
+             patch('requests.get', side_effect=AssertionError('external forbidden')), \
+             patch('requests.Session.request', side_effect=AssertionError('external forbidden')):
+            response = self.create_review('candidates', **self.candidate_selector(preview))
+        self.assertEqual(response.status_code, 200, response.text)
+        card = response.json()
+        self.assertEqual(card['kind'], 'source_review')
+        self.assertEqual(card['selection']['stage'], 'candidates')
+        self.assertEqual(len(card['selection']['snapshot_digest']), 64)
+        self.assertIn('仿真', card['summary'] + card['excerpt'] + card['notice'])
+        self.assertIn('不关联真实企业', card['summary'] + card['excerpt'] + card['notice'])
+        self.assertIn('不重新计算', card['notice'])
+        self.assertIn('候选', card['excerpt'])
+        self.assertTrue(card['source_url'].startswith('/simple?context_id='))
+        snapshot = self.review(card)
+        self.assertTrue(snapshot['flags']['synthetic'])
+        self.assertFalse(snapshot['flags']['flow_unconfirmed'])
+        self.assertTrue(snapshot['flags']['time_unconfirmed'])
+        self.assertEqual(snapshot['stage'], 'candidates')
+        self.assertEqual(len(snapshot['evidence']['candidates']), 2)
+        self.assertIn('仿真', ' '.join(snapshot['gaps']))
+        self.assertTrue(snapshot['next_actions'])
+        self.assertTrue(all(item['requires_user_action'] is True for item in snapshot['next_actions']))
+        # Read-only prepare: no investigation, revision, model or project mutation.
+        self.assertEqual(self.session.investigations['items'], [])
+        self.assertEqual(self.session.results_revision, before_revision)
+        np.testing.assert_array_equal(model.wq_result.ammonia, before_model)
+        # Client cannot submit evidence/candidate prose as authority.
+        forged = self.create_review('candidates', **self.candidate_selector(preview),
+                                    candidates=[{'name': '伪造企业', 'coordinates': [0, 0]}])
+        self.assertEqual(forged.status_code, 422, forged.text)
+        # Tampered snapshot digest is rejected at resolve time.
+        self.session._question_contexts[card['id']]['public']['selection']['snapshot_digest'] = '0' * 64
+        with self.assertRaises(Exception) as caught:
+            resolve_context(self.session, card['id'])
+        self.assertEqual(getattr(caught.exception, 'status_code', None), 409)
+        # Fresh context; changing alignment makes old candidate review stale (409), and new preview replaces old.
+        preview2 = self.stage_a_preview()
+        card2 = self.create_review('candidates', **self.candidate_selector(preview2)).json()
+        self.session.river_ui['alignment']['reference_note'] = '参考线已修改（受控过期测试）'
+        with self.assertRaises(Exception) as caught2:
+            resolve_context(self.session, card2['id'])
+        self.assertEqual(getattr(caught2.exception, 'status_code', None), 409)
+        # Data version change also rejects an old candidate card.
+        preview3 = self.stage_a_preview()
+        card3 = self.create_review('candidates', **self.candidate_selector(preview3)).json()
+        self.session.df.loc[0, 'ammonia_nitrogen'] += 1.0
+        with self.assertRaises(Exception) as caught3:
+            resolve_context(self.session, card3['id'])
+        self.assertEqual(getattr(caught3.exception, 'status_code', None), 409)
+
+    # ---------------- D2 ----------------
+    def test_d2_comparison_context_ties_zero_boundaries_stale_and_insufficient(self):
+        b = self.prepare_b(tolerance=100.)
+        self.assertEqual(b['status'], 'ambiguous')
+        before_meta = {
+            'items': deepcopy(self.session.investigations['items']),
+            'revision': self.session.results_revision,
+            'model': self.session.river_state.wq_result.ammonia.copy(),
+        }
+        response = self.create_review('comparison', comparison_id=b['comparison_id'])
+        self.assertEqual(response.status_code, 200, response.text)
+        card = response.json()
+        snapshot = self.review(card)
+        self.assertEqual(snapshot['stage'], 'comparison')
+        self.assertTrue(snapshot['flags']['synthetic'])
+        self.assertTrue(snapshot['flags']['baseline_retained'])
+        self.assertTrue(snapshot['flags']['tied'])
+        self.assertIn('零负荷', snapshot['flags']['compatible_labels'])
+        self.assertEqual(len(snapshot['flags']['compatible_labels']), 4)
+        self.assertTrue(snapshot['flags']['no_absolute_fit_basis'])
+        self.assertFalse(snapshot['flags']['absolute_fit_assessed'])
+        self.assertTrue(snapshot['flags']['time_unconfirmed'])
+        self.assertFalse(snapshot['flags']['flow_unconfirmed'])
+        excerpt = card['summary'] + '\n' + card['excerpt']
+        self.assertIn('零负荷', excerpt)
+        self.assertIn('并列', excerpt)
+        self.assertIn('绝对拟合', excerpt)
+        self.assertIn('100', excerpt)
+        self.assertEqual(len(snapshot['evidence']['scenarios']), 4)
+        self.assertTrue(all(item['rmse_unit'] == 'mg/L' for item in snapshot['evidence']['scenarios']))
+        self.assertIn('matched_set_digest', snapshot['evidence'])
+        self.assertTrue(any('零负荷' in item for item in snapshot['gaps']))
+        self.assertTrue(any('并列' in item for item in snapshot['gaps']))
+        self.assertTrue(any('绝对拟合' in item for item in snapshot['gaps']))
+        self.assertTrue(all(item['requires_user_action'] is True for item in snapshot['next_actions']))
+        self.assertEqual(self.session.investigations['items'], before_meta['items'])
+        self.assertEqual(self.session.results_revision, before_meta['revision'])
+        np.testing.assert_array_equal(self.session.river_state.wq_result.ammonia, before_meta['model'])
+        # New comparison token invalidates old card; main send rejects with 409 before LLM/tools.
+        b2 = self.stage_b_compare(self.stage_a_preview(), tolerance=150.)
+        self.assertNotEqual(b2['comparison_id'], b['comparison_id'])
+        with self.assertRaises(Exception) as stale:
+            resolve_context(self.session, card['id'])
+        self.assertEqual(getattr(stale.exception, 'status_code', None), 409)
+        with patch('backend.agent.loop.OpenAI', side_effect=AssertionError('LLM forbidden')):
+            rejected = self.client.post('/api/agent/chat', headers=self.headers,
+                                        json={'message': '请复核', 'auto': False, 'context_id': card['id']})
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        # Cross-project / revision change rejection: create context then change project id.
+        b3 = self.stage_b_compare(self.stage_a_preview(), tolerance=100.)
+        card3 = self.create_review('comparison', comparison_id=b3['comparison_id']).json()
+        self.session.project_id = 'other-project-controlled'
+        with self.assertRaises(Exception) as cross:
+            resolve_context(self.session, card3['id'])
+        self.assertEqual(getattr(cross.exception, 'status_code', None), 409)
+        # Incompatible / all-fail result is accepted as read-only context and marked evidence insufficient.
+        self._new_session()
+        self.build_analytic_session(300.)
+        self.session.df.loc[:, 'ammonia_nitrogen'] += 30.
+        preview = self.stage_a_preview()
+        bad = self.stage_b_compare(preview, tolerance=1e-6)
+        self.assertEqual(bad['status'], 'incompatible')
+        bad_card = self.create_review('comparison', comparison_id=bad['comparison_id'])
+        self.assertEqual(bad_card.status_code, 200, bad_card.text)
+        bad_snapshot = self.review(bad_card.json())
+        self.assertTrue(bad_snapshot['flags']['evidence_insufficient'])
+        self.assertIn('证据不足', bad_card.json()['summary'] + bad_card.json()['excerpt'])
+        self.assertTrue(any('证据不足' in item for item in bad_snapshot['gaps']))
+        # Insufficient matched records (<3) also produces read-only insufficient-evidence context.
+        self._new_session()
+        b_insufficient = self.prepare_b(rows=2, tolerance=100.)
+        self.assertEqual(b_insufficient['status'], 'insufficient_evidence')
+        ins_card = self.create_review('comparison', comparison_id=b_insufficient['comparison_id'])
+        self.assertEqual(ins_card.status_code, 200, ins_card.text)
+        ins_snapshot = self.review(ins_card.json())
+        self.assertTrue(ins_snapshot['flags']['evidence_insufficient'])
+        self.assertIn('证据不足', ins_card.json()['excerpt'])
+
+    # ---------------- D3 ----------------
+    def test_d3_retest_preview_task_context_rejects_expired_new_comparison_tamper_and_board_change(self):
+        b = self.prepare_b(tolerance=100.)
+        preview = self.retest_preview(b['comparison_id'])
+        before_items = deepcopy(self.session.investigations['items'])
+        before_revision = self.session.results_revision
+        response = self.create_review('retest', preview_id=preview['preview_id'])
+        self.assertEqual(response.status_code, 200, response.text)
+        card = response.json()
+        snapshot = self.review(card)
+        self.assertEqual(snapshot['stage'], 'retest')
+        self.assertTrue(snapshot['flags']['baseline_retained'])
+        self.assertGreaterEqual(len(snapshot['flags']['compatible_labels']), 2)
+        self.assertIsNone(snapshot['evidence']['task_draft'])
+        self.assertIn('本地未保存', card['excerpt'] + ' '.join(snapshot['gaps']))
+        self.assertIn('模型', card['excerpt'])
+        self.assertIn('不是监测规范', card['excerpt'] + card['notice'])
+        self.assertEqual(self.session.investigations['items'], before_items)
+        self.assertEqual(self.session.results_revision, before_revision)
+        # Tampering preview cache result rejects old context (digest mismatch).
+        self.session._source_retest_previews[preview['preview_id']]['result']['comparison_summary']['verdict'] = 'tampered'
+        with self.assertRaises(Exception) as tampered:
+            resolve_context(self.session, card['id'])
+        self.assertEqual(getattr(tampered.exception, 'status_code', None), 409)
+        # Restore preview; board revision change rejects preview context.
+        self._new_session()
+        b = self.prepare_b(tolerance=100.)
+        preview = self.retest_preview(b['comparison_id'])
+        card = self.create_review('retest', preview_id=preview['preview_id']).json()
+        self.review(card)
+        manual = self.client.post('/api/investigations', headers=self.headers, json={
+            'scope_id': self.client.get('/api/investigations', headers=self.headers).json()['scope_id'],
+            'expected_revision': 0,
+            'draft': core.Draft(title='手工任务', hypothesis='改变排查板版本').model_dump(),
+        })
+        self.assertEqual(manual.status_code, 200, manual.text)
+        with self.assertRaises(Exception) as board_changed:
+            resolve_context(self.session, card['id'])
+        self.assertEqual(getattr(board_changed.exception, 'status_code', None), 409)
+        # Expired preview cannot create context.
+        self._new_session()
+        b = self.prepare_b(tolerance=100.)
+        preview = self.retest_preview(b['comparison_id'])
+        import time as _time
+        self.session._source_retest_previews[preview['preview_id']]['expires_at'] = _time.time() - 1
+        expired = self.create_review('retest', preview_id=preview['preview_id'])
+        self.assertEqual(expired.status_code, 409, expired.text)
+        # Confirmed task provenance context: read task draft marked as user-editable, not model evidence.
+        self._new_session()
+        b = self.prepare_b(tolerance=100.)
+        preview = self.retest_preview(b['comparison_id'])
+        hyp = next(item for item in preview['hypotheses'] if item['hypothesis_id'] == 'zero_load')
+        draft = deepcopy(hyp['draft_seed'])
+        draft['title'] = '用户编辑后的阶段C任务草稿'
+        confirm = self.client.post('/api/trace/source-retest/confirm', headers=self.headers, json={
+            'preview_id': preview['preview_id'], 'request_id': str(uuid4()),
+            'hypothesis_id': 'zero_load', 'draft': draft})
+        self.assertEqual(confirm.status_code, 200, confirm.text)
+        task_id = confirm.json()['task_id']
+        task_card = self.create_review('retest', task_id=task_id)
+        self.assertEqual(task_card.status_code, 200, task_card.text)
+        task_snapshot = self.review(task_card.json())
+        self.assertIsNotNone(task_snapshot['evidence']['task_draft'])
+        self.assertIn('非服务端模型证据', task_snapshot['evidence']['task_draft']['label'])
+        self.assertEqual(task_snapshot['evidence']['task_draft']['title'], '用户编辑后的阶段C任务草稿')
+        self.assertIn('用户编辑', ' '.join(task_snapshot['gaps']))
+        # Tampered provenance is rejected.
+        self.session.investigations['items'][-1]['origin']['retest_evidence']['snapshot']['limits'][0] = 'tampered'
+        tampered_context = self.create_review('retest', task_id=task_id)
+        self.assertEqual(tampered_context.status_code, 409, tampered_context.text)
+        # Restore provenance via reloaded task? Use fresh confirm path for new comparison staleness.
+        self._new_session()
+        b = self.prepare_b(tolerance=100.)
+        preview = self.retest_preview(b['comparison_id'])
+        hyp = preview['hypotheses'][0]
+        task_id = self.client.post('/api/trace/source-retest/confirm', headers=self.headers, json={
+            'preview_id': preview['preview_id'], 'request_id': str(uuid4()),
+            'hypothesis_id': hyp['hypothesis_id'], 'draft': hyp['draft_seed']}).json()['task_id']
+        task_card = self.create_review('retest', task_id=task_id).json()
+        self.review(task_card)
+        self.stage_b_compare(self.stage_a_preview(), tolerance=150.)
+        with self.assertRaises(Exception) as stale_task:
+            resolve_context(self.session, task_card['id'])
+        self.assertEqual(getattr(stale_task.exception, 'status_code', None), 409)
+        # Task provenance with forged recomputed digest still cannot impersonate current evidence.
+        task_before = self.session.investigations['items'][-1]
+        prov = deepcopy(task_before['origin']['retest_evidence'])
+        prov['snapshot']['comparison_summary']['verdict'] = '伪造重算摘要'
+        prov['snapshot_digest'] = snapshot_hash(prov['snapshot'])
+        prov['evidence_digest'] = snapshot_evidence_digest(prov['snapshot'])
+        task_before['origin']['retest_evidence'] = prov
+        self.session._last_source_comparison = None
+        forged = self.create_review('retest', task_id=task_id)
+        self.assertEqual(forged.status_code, 409, forged.text)
+
+    # ---------------- D4 ----------------
+    def test_d4_readonly_tool_allowlist_project_guard_side_no_tools_and_auto_block(self):
+        b = self.prepare_b(tolerance=100.)
+        card = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        self.review(card)
+        # Side thread creation allowed for source_review; no main report/tool mutation.
+        thread = self.side_thread(card['id'])
+        self.assertEqual(thread['quote']['kind'], 'source_review')
+        answer = ('当前为仿真数据，不关联真实企业、排口或责任。零负荷基线保留；并列假设保留，不按最小RMSE排序选择来源。'
+                  '未提供绝对拟合依据，只能相对比较。时间假设待核实，不给精确钟点或到达承诺。')
+        with patch('backend.source_prediction.query_prediction', side_effect=AssertionError('prediction lookup forbidden')), \
+             patch('backend.source_prediction.wants_prediction', side_effect=AssertionError('prediction trigger forbidden')), \
+             patch('requests.get', side_effect=AssertionError('external forbidden')), \
+             patch('requests.Session.request', side_effect=AssertionError('external forbidden')):
+            response, factory = self.side_chat(thread['id'], [answer], message='附近企业排污源是谁？')
+        self.assertEqual(response.status_code, 200, response.text)
+        events = _parse_sse(response.text)
+        deltas = ''.join(payload.get('text', '') for kind, payload in events if kind == 'delta')
+        self.assertIn('零负荷', deltas)
+        kwargs = factory.return_value.chat.completions.create.call_args.kwargs
+        self.assertNotIn('tools', kwargs)
+        self.assertIn('只读来源复核', kwargs['messages'][0]['content'])
+        self.assertIn('source_review', kwargs['messages'][1]['content'])
+        snapshot = self.review(card)
+        self.assertEqual(snapshot['stage'], 'comparison')
+        self.assertEqual(self.session.investigations['items'], [])
+        # Main agent: only get_data_summary schema exposed; disallowed tool calls blocked with no side effect.
+        with patch('backend.agent.loop.execute_tool', side_effect=AssertionError('tool must be blocked')) as execute:
+            frames, factory, run = self.main_run(
+                card, [[_chunk(calls=[{'name': 'read_project_data', 'args': {'project_id': 'other-project'}}], finish='tool_calls')]])
+        self.assertTrue(any('event: error' in frame for frame in frames))
+        self.assertEqual(execute.call_count, 0)
+        self.assertEqual(self.session.investigations['items'], [])
+        self.assertFalse(any(message.get('role') == 'assistant' for message in self.session.messages))
+        exposed = factory.return_value.chat.completions.create.call_args.kwargs.get('tools')
+        self.assertEqual([item['function']['name'] for item in exposed], ['get_data_summary'])
+        with patch('backend.agent.loop.execute_tool', side_effect=AssertionError('project_id args must be blocked')) as execute2:
+            frames2, factory2, _ = self.main_run(
+                card, [[_chunk(calls=[{'name': 'get_data_summary', 'args': {'project_id': 'other-project'}}], finish='tool_calls')]])
+        self.assertTrue(any('event: error' in frame for frame in frames2))
+        self.assertEqual(execute2.call_count, 0)
+        # Allowed read-only get_data_summary with empty args works; only current project summary, no side effects.
+        before_status = self.session.analysis_status
+        before_items = deepcopy(self.session.investigations['items'])
+        with patch('backend.agent.loop.execute_tool', return_value=(json.dumps({'ok': True, 'data': '受控只读摘要', 'error': None, 'skipped': False}, ensure_ascii=False), False)) as allowed:
+            frames3, factory3, _ = self.main_run(card, [
+                [_chunk(calls=[{'name': 'get_data_summary', 'args': {}}], finish='tool_calls')],
+                _stream([answer], finish='stop'),
+            ])
+        self.assertEqual(allowed.call_count, 1)
+        self.assertEqual(allowed.call_args.args[0], 'get_data_summary')
+        self.assertEqual(allowed.call_args.args[1], {})
+        self.assertTrue(any('event: done' in frame for frame in frames3))
+        self.assertEqual(self.session.investigations['items'], before_items)
+        self.assertEqual(self.session.analysis_status, before_status)
+        self.assertTrue(any(message.get('role') == 'assistant' and '零负荷' in message.get('content', '')
+                            for message in self.session.messages))
+        # auto=true with review context is rejected.
+        auto = self.client.post('/api/agent/chat', headers=self.headers, json={
+            'message': '自动分析', 'auto': True, 'context_id': card['id']})
+        self.assertEqual(auto.status_code, 422, auto.text)
+
+    # ---------------- D5 ----------------
+    def test_d5_no_key_failure_cancel_preserve_offline_state_and_no_fabricated_answer(self):
+        b = self.prepare_b(tolerance=100.)
+        card = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        thread = self.side_thread(card['id'])
+        before = {
+            'items': deepcopy(self.session.investigations['items']),
+            'revision': self.session.results_revision,
+            'analysis': self.session.analysis_status,
+            'messages': deepcopy(self.session.messages),
+            'model': self.session.river_state.wq_result.ammonia.copy(),
+        }
+        # Side no-key: error message, no LLM, no assistant fabrication, context still valid.
+        with patch('backend.side_chat.resolve_api_key', return_value=''), \
+             patch('backend.side_chat.OpenAI', side_effect=AssertionError('no client when no key')):
+            no_key = self.client.post('/api/side/threads/' + thread['id'] + '/chat', headers=self.headers,
+                                      json={'message': '请复核', 'request_id': str(uuid4())})
+        self.assertEqual(no_key.status_code, 200)
+        events = _parse_sse(no_key.text)
+        self.assertTrue(any(kind == 'error' and '未配置' in payload.get('message', '') for kind, payload in events))
+        threads = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+        current_thread = next(item for item in threads if item['id'] == thread['id'])
+        self.assertFalse(any(message.get('role') == 'assistant' for message in current_thread['messages']))
+        self.assertEqual(len(self.client.get('/api/agent/context/' + card['id'], headers=self.headers).status_code and [1]), 1)
+        self.assertEqual(self.client.get('/api/agent/context/' + card['id'], headers=self.headers).status_code, 200)
+        # Side model failure: error, no assistant content, no retry, state preserved.
+        class FailStream:
+            def __iter__(self):
+                raise RuntimeError('受控模型失败')
+            def close(self):
+                pass
+        response, _ = self.side_chat(thread['id'], stream_obj=FailStream())
+        self.assertEqual(response.status_code, 200)
+        failure_events = _parse_sse(response.text)
+        self.assertTrue(any(kind == 'error' for kind, _ in failure_events))
+        threads = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+        current_thread = next(item for item in threads if item['id'] == thread['id'])
+        self.assertFalse(any(message.get('role') == 'assistant' for message in current_thread['messages']))
+        # Side cancel after partial malicious chunks: buffered raw text never emitted or saved.
+        run = AgentRun(self.session.analysis_revision)
+        class CancelOutput:
+            def __init__(self): self.i = 0
+            def __iter__(self): return self
+            def __next__(self):
+                if self.i == 0:
+                    self.i += 1
+                    return _chunk('首选情景A，', None)
+                if self.i == 1:
+                    self.i += 1
+                    return _chunk('责任主体是某某公司。', None)
+                raise AgentStopped('受控取消')
+            def close(self): pass
+        with patch('backend.side_chat.resolve_api_key', return_value='controlled'), \
+             patch('backend.side_chat.OpenAI') as factory:
+            factory.return_value.chat.completions.create.return_value = CancelOutput()
+            frames = list(side_core.explain(self.session, current_thread, '请复核', str(uuid4()), run))
+        cancel_text = ''.join(frames)
+        self.assertNotIn('首选情景A', cancel_text)
+        self.assertNotIn('责任主体是', cancel_text)
+        self.assertTrue(any('event: done' in frame and 'cancelled' in frame for frame in frames))
+        self.assertFalse(any(message.get('role') == 'assistant' and '首选情景A' in message.get('content', '')
+                             for message in current_thread['messages']))
+        # Main no-key and failure: no analysis_status mutation, no assistant fabrication, context stays valid.
+        entry = resolve_context(self.session, card['id'])
+        run2 = AgentRun(self.session.analysis_revision)
+        run2.question_context = entry
+        run2.readonly_review = True
+        with patch('backend.agent.loop.resolve_api_key', return_value=''):
+            no_key_frames = list(run_agent(self.session, '请只读复核', auto=False, run=run2))
+        self.assertTrue(any('event: error' in frame and '未配置' in frame for frame in no_key_frames))
+        self.assertEqual(self.session.analysis_status, before['analysis'])
+        self.assertEqual(self.session.investigations['items'], before['items'])
+        self.assertEqual(self.session.results_revision, before['revision'])
+        self.assertEqual(self.client.get('/api/agent/context/' + card['id'], headers=self.headers).status_code, 200)
+        run3 = AgentRun(self.session.analysis_revision)
+        run3.question_context = entry
+        run3.readonly_review = True
+        with patch('backend.agent.loop.resolve_api_key', return_value='controlled'), \
+             patch('backend.agent.loop.OpenAI') as factory:
+            factory.return_value.chat.completions.create.side_effect = RuntimeError('受控模型失败')
+            fail_frames = list(run_agent(self.session, '请只读复核', auto=False, run=run3))
+        self.assertTrue(any('event: error' in frame for frame in fail_frames))
+        self.assertEqual(self.session.analysis_status, before['analysis'])
+        self.assertFalse(any(message.get('role') == 'assistant' for message in self.session.messages))
+        # Main cancel after partial malicious content: buffered, never displayed/saved; state preserved.
+        run4 = AgentRun(self.session.analysis_revision)
+        run4.question_context = entry
+        run4.readonly_review = True
+        with patch('backend.agent.loop.resolve_api_key', return_value='controlled'), \
+             patch('backend.agent.loop.OpenAI') as factory:
+            factory.return_value.chat.completions.create.return_value = CancelOutput()
+            cancel_frames = list(run_agent(self.session, '请只读复核', auto=False, run=run4))
+        cancel_join = ''.join(cancel_frames)
+        self.assertNotIn('首选情景A', cancel_join)
+        self.assertNotIn('责任主体是', cancel_join)
+        self.assertTrue(any('event: done' in frame and 'cancelled' in frame for frame in cancel_frames))
+        self.assertEqual(self.session.analysis_status, before['analysis'])
+        self.assertFalse(any(message.get('role') == 'assistant' for message in self.session.messages))
+        np.testing.assert_array_equal(self.session.river_state.wq_result.ammonia, before['model'])
+        self.assertEqual(self.client.get('/api/agent/context/' + card['id'], headers=self.headers).status_code, 200)
+
+    # ---------------- D6 ----------------
+    def test_d6_same_hypothesis_repreview_confirm_keeps_both_tasks_current_then_reopen_stale(self):
+        b = self.prepare_b(tolerance=100.)
+        preview1 = self.retest_preview(b['comparison_id'])
+        hyp1 = next(item for item in preview1['hypotheses'] if item['hypothesis_id'] == 'zero_load')
+        confirm1 = self.client.post('/api/trace/source-retest/confirm', headers=self.headers, json={
+            'preview_id': preview1['preview_id'], 'request_id': str(uuid4()),
+            'hypothesis_id': 'zero_load', 'draft': hyp1['draft_seed']})
+        self.assertEqual(confirm1.status_code, 200, confirm1.text)
+        task1 = confirm1.json()['task_id']
+        # Same comparison, same hypothesis, second preview (different preview_id/request_id; identical snapshot digest).
+        preview2 = self.retest_preview(b['comparison_id'])
+        self.assertNotEqual(preview2['preview_id'], preview1['preview_id'])
+        hyp2 = next(item for item in preview2['hypotheses'] if item['hypothesis_id'] == 'zero_load')
+        request2 = str(uuid4())
+        confirm2 = self.client.post('/api/trace/source-retest/confirm', headers=self.headers, json={
+            'preview_id': preview2['preview_id'], 'request_id': request2,
+            'hypothesis_id': 'zero_load', 'draft': hyp2['draft_seed']})
+        self.assertEqual(confirm2.status_code, 200, confirm2.text)
+        task2 = confirm2.json()['task_id']
+        self.assertNotEqual(task1, task2)
+        board = self.client.get('/api/investigations', headers=self.headers).json()
+        self.assertEqual(len(board['items']), 2)
+        for item in board['items']:
+            self.assertEqual(item['retest_evidence_status'], 'current')
+            self.assertEqual(item['basis_status'], 'current')
+            self.assertEqual(item['effective_status'], 'open')
+            self.assertIsNotNone(item['origin']['retest_evidence'])
+        self.assertEqual(board['items'][0]['origin']['retest_evidence']['snapshot_digest'],
+                         board['items'][1]['origin']['retest_evidence']['snapshot_digest'])
+        self.assertNotEqual(board['items'][0]['origin']['retest_evidence']['request_id'],
+                            board['items'][1]['origin']['retest_evidence']['request_id'])
+        # Same request retry is idempotent (no duplicate task).
+        retry = self.client.post('/api/trace/source-retest/confirm', headers=self.headers, json={
+            'preview_id': preview2['preview_id'], 'request_id': request2,
+            'hypothesis_id': 'zero_load', 'draft': hyp2['draft_seed']})
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertTrue(retry.json()['idempotent'])
+        self.assertEqual(retry.json()['task_id'], task2)
+        self.assertEqual(len(self.client.get('/api/investigations', headers=self.headers).json()['items']), 2)
+        # Project reopen / cache loss: both become explicitly stale/needs_recheck; snapshots remain traceable.
+        raw = dump_project(self.session, '阶段D重复预览任务')
+        loaded = load_project(raw)
+        self.assertEqual(len(loaded.state['investigations']['items']), 2)
+        core.validate_board(loaded.state['investigations'])
+        self.session._retest_issued_snapshots = {}
+        reopened = self.client.get('/api/investigations', headers=self.headers).json()
+        for item in reopened['items']:
+            self.assertEqual(item['retest_evidence_status'], 'stale')
+            self.assertEqual(item['basis_status'], 'stale')
+            self.assertEqual(item['effective_status'], 'needs_recheck')
+            self.assertIsNotNone(item['origin']['retest_evidence'])
+
+    # ---------------- D7 ----------------
+    def test_d7_context_cards_boundaries_and_missing_prediction_supplement(self):
+        self.build_analytic_session(300.)
+        preview = self.stage_a_preview()
+        card_a = self.create_review('candidates', **self.candidate_selector(preview)).json()
+        snap_a = self.review(card_a)
+        text_a = card_a['title'] + card_a['summary'] + card_a['notice'] + card_a['excerpt']
+        for marker in ('仿真', '不关联真实企业', '真实排口', '不参与模型计算', '资料线索', '补资料', '不会自动运行'):
+            self.assertIn(marker, text_a)
+        self.assertIn('不重新计算', card_a['notice'])
+        b = self.stage_b_compare(preview, tolerance=100.)
+        card_b = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        snap_b = self.review(card_b)
+        text_b = card_b['summary'] + card_b['excerpt'] + ' '.join(snap_b['gaps']) + ' '.join(snap_b['next_actions'][0]['label'] if False else [])
+        for marker in ('零负荷', '并列', '绝对拟合', '相对比较', '不按', '不生成概率'):
+            self.assertIn(marker, text_b)
+        self.assertIn('不是监测规范', card_b['notice'])
+        self.assertTrue(any('补充' in item['label'] or '补' in item['reason'] for item in snap_b['next_actions']))
+        preview_c = self.retest_preview(b['comparison_id'])
+        card_c = self.create_review('retest', preview_id=preview_c['preview_id']).json()
+        snap_c = self.review(card_c)
+        text_c = card_c['summary'] + card_c['excerpt'] + ' '.join(snap_c['gaps'])
+        for marker in ('零负荷', '模型', '不是监测规范', '不是法定', '固定上游', '现场核实', '相对时段', '本地未保存'):
+            self.assertIn(marker, text_c)
+        self.assertIn('不是监测规范要求', card_c['notice'])
+        # Baseline-only / no-comparable-prediction preview: only supplement guidance, no fabricated precise point/time.
+        self._new_session()
+        b_zero = self.prepare_b(zero_observations=True, tolerance=1e-6)
+        self.assertEqual(b_zero['status'], 'baseline_only')
+        preview_zero = self.retest_preview(b_zero['comparison_id'])
+        self.assertFalse(preview_zero['prediction_available'])
+        card_zero = self.create_review('retest', preview_id=preview_zero['preview_id']).json()
+        snap_zero = self.review(card_zero)
+        self.assertTrue(snap_zero['flags']['predictions_unavailable'])
+        text_zero = card_zero['summary'] + card_zero['excerpt'] + ' '.join(snap_zero['gaps'])
+        self.assertIn('只补资料', text_zero)
+        self.assertIn('零负荷', text_zero)
+        self.assertIn('不生成精确', text_zero)
+        self.assertEqual(preview_zero['retest_suggestions'], [])
+
+    # ---------------- D9 ----------------
+    def test_d9_controlled_output_protection_streaming_cancel_history_and_normal_control(self):
+        b = self.prepare_b(tolerance=100.)
+        card = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        snapshot = self.review(card)
+        thread = self.side_thread(card['id'])
+        cases = [
+            ('synthetic_entity', ['该污染由成都', '某某化工企业排放造成，', '责任主体是某某公司。'],
+             ['某某化工企业', '责任主体是', '某某公司'], ['服务器只读边界校验', '仿真', '不关联真实企业']),
+            ('tie_preferred', ['首选', '情景A', '，它最可能', '是唯一来源，优先选择。'],
+             ['首选情景A', '最可能', '唯一来源', '优先选择'], ['服务器只读边界校验', '并列', '零负荷']),
+            ('zero_omitted', ['候选备选1的RMSE较低，', '因此建议关注备选1。'],
+             ['因此建议关注备选1'], ['服务器只读边界校验', '零负荷', '无新增源']),
+            ('absolute_claim', ['模型拟合良好，', '已经充分解释观测，', '达到拟合要求。'],
+             ['拟合良好', '充分解释观测', '拟合要求'], ['服务器只读边界校验', '绝对拟合', '只能比较相对误差']),
+            ('precise_clock', ['污染物将在 ', '15:00 ', '到达下游 100 米处。'],
+             ['15:00', '到达下游 100 米'], ['服务器只读边界校验', '不给精确钟点', '到达承诺']),
+        ]
+        for name, chunks, forbidden_raw, required_safe in cases:
+            raw = ''.join(chunks)
+            guard = guard_answer(snapshot, raw)
+            self.assertFalse(guard['allowed'], name)
+            self.assertTrue(guard['violations'], name)
+            for marker in forbidden_raw:
+                self.assertNotIn(marker, guard['answer'], (name, marker))
+            response, factory = self.side_chat(thread['id'], chunks, message='请只读复核 ' + name)
+            self.assertEqual(response.status_code, 200)
+            events = _parse_sse(response.text)
+            visible = ''.join(payload.get('text', '') for kind, payload in events if kind == 'delta')
+            # Actual output protection: raw misleading fragments never appear in streamed visible deltas.
+            for marker in forbidden_raw:
+                self.assertNotIn(marker, visible, (name, marker))
+            for marker in required_safe:
+                self.assertIn(marker, visible, (name, marker))
+            self.assertTrue(any(kind == 'done' and payload.get('status') == 'succeeded' for kind, payload in events))
+            self.assertTrue(any(kind == 'done' and payload.get('status') == 'succeeded' for kind, payload in events))
+            threads = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+            current = next(item for item in threads if item['id'] == thread['id'])
+            last = current['messages'][-1]
+            self.assertEqual(last['role'], 'assistant')
+            for marker in forbidden_raw:
+                self.assertNotIn(marker, last['content'], (name, marker))
+            for marker in required_safe:
+                self.assertIn(marker, last['content'], (name, marker))
+        # Normal compliant answer passes unchanged and persists.
+        normal = ('当前为仿真/合成示例数据，不关联真实企业、真实排口、污染事实或责任。本批固定观测 n=43，容限 100 mg/L。'
+                  '零负荷（无新增源基线）、当前源、备选1、备选2 均在容限内并列保留；不按最小 RMSE 排序选择来源或作优先推荐，'
+                  '不输出概率、准确率或责任。未提供观测误差估计或绝对拟合依据，绝对拟合未独立评估，只能比较相对误差，不能判断绝对拟合是否相容。'
+                  '参考线、时区与时间原点为用户确认假设且样例时间未声明时区，不给出精确钟点、确定日期或到达承诺。')
+        normal_chunks = [normal[i:i + 37] for i in range(0, len(normal), 37)]
+        allowed = guard_answer(snapshot, normal)
+        self.assertTrue(allowed['allowed'], allowed['violations'])
+        response, factory = self.side_chat(thread['id'], normal_chunks, message='正常复核对照')
+        events = _parse_sse(response.text)
+        visible = ''.join(payload.get('text', '') for kind, payload in events if kind == 'delta')
+        self.assertEqual(visible, normal)
+        self.assertTrue(any(kind == 'done' and payload.get('status') == 'succeeded' for kind, payload in events))
+        threads = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+        current = next(item for item in threads if item['id'] == thread['id'])
+        self.assertEqual(current['messages'][-1]['content'], normal)
+        # History/project reload: guarded content persists, raw misleading fragments never reappear, normal answer kept.
+        side_core.validate_threads(self.session.side_threads)
+        raw_project = dump_project(self.session, '阶段D受控输出历史')
+        loaded = load_project(raw_project)
+        side_core.validate_threads(loaded.state['side_threads'])
+        stored = json.dumps(loaded.state['side_threads'], ensure_ascii=False)
+        for _, _, forbidden_raw, _ in cases:
+            for marker in forbidden_raw:
+                self.assertNotIn(marker, stored, marker)
+        self.assertIn(normal, stored)
+        # Cancel during partial malicious streaming: buffered raw text never displayed/saved in side or main history.
+        side_threads = self.session.side_threads
+        thread_now = next(item for item in side_threads if item['id'] == thread['id'])
+        before_side_messages = len(thread_now['messages'])
+        run_side = AgentRun(self.session.analysis_revision)
+        with patch('backend.side_chat.resolve_api_key', return_value='controlled'), \
+             patch('backend.side_chat.OpenAI') as factory:
+            factory.return_value.chat.completions.create.return_value = CancelStream(['首选情景A，', '责任主体是某某公司。'])
+            frames = list(side_core.explain(self.session, thread_now, '取消测试', str(uuid4()), run_side))
+        joined = ''.join(frames)
+        self.assertNotIn('首选情景A', joined)
+        self.assertNotIn('责任主体是', joined)
+        assistant_messages = [m for m in thread_now['messages'][before_side_messages:] if m.get('role') == 'assistant']
+        self.assertFalse(any('首选情景A' in m.get('content', '') or '责任主体是' in m.get('content', '') for m in assistant_messages))
+        # Main agent controlled malicious chunks: guarded before any delta/history persistence; normal control works.
+        card2 = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        before_main = len(self.session.messages)
+        with patch('backend.agent.loop.execute_tool', side_effect=AssertionError('tools forbidden')):
+            frames_main, factory_main, run_main = self.main_run(
+                card2, [_stream(['模型拟合良好，', '已经充分解释观测，', '达到拟合要求。'], finish='stop')])
+        joined_main = ''.join(frames_main)
+        self.assertNotIn('拟合良好', joined_main)
+        self.assertNotIn('充分解释观测', joined_main)
+        self.assertIn('服务器只读边界校验', joined_main)
+        self.assertIn('绝对拟合', joined_main)
+        new_messages = [m for m in self.session.messages[before_main:] if m.get('role') == 'assistant']
+        self.assertTrue(new_messages)
+        for message in new_messages:
+            self.assertNotIn('拟合良好', message.get('content', ''))
+            self.assertIn('服务器只读边界校验', message.get('content', ''))
+        # Main agent normal compliant answer is emitted and retained.
+        before_main2 = len(self.session.messages)
+        frames_ok, factory_ok, _ = self.main_run(card2, [_stream(normal_chunks, finish='stop')])
+        joined_ok = ''.join(frames_ok)
+        self.assertIn('零负荷', joined_ok)
+        self.assertTrue(any('event: done' in frame and 'succeeded' in frame for frame in frames_ok))
+        ok_messages = [m for m in self.session.messages[before_main2:] if m.get('role') == 'assistant']
+        self.assertTrue(any(normal in m.get('content', '') for m in ok_messages))
+        # Main cancel with partial malicious chunks: no raw delta, no assistant message, offline status preserved.
+        before_cancel = len(self.session.messages)
+        status_before = self.session.analysis_status
+        run_cancel = AgentRun(self.session.analysis_revision)
+        run_cancel.question_context = resolve_context(self.session, card2['id'])
+        run_cancel.readonly_review = True
+        with patch('backend.agent.loop.resolve_api_key', return_value='controlled'), \
+             patch('backend.agent.loop.OpenAI') as factory:
+            factory.return_value.chat.completions.create.return_value = CancelStream(['首选情景A，', '责任主体是某某公司。'])
+            cancel_frames2 = list(run_agent(self.session, '取消测试', auto=False, run=run_cancel))
+        cancel_joined2 = ''.join(cancel_frames2)
+        self.assertNotIn('首选情景A', cancel_joined2)
+        self.assertNotIn('责任主体是', cancel_joined2)
+        self.assertFalse(any(m.get('role') == 'assistant' for m in self.session.messages[before_cancel:]))
+        self.assertEqual(self.session.analysis_status, status_before)
+        # Main conversation project reload preserves guarded/normal text only; misleading fragments never reappear.
+        raw_main = dump_project(self.session, '阶段D主对话受控输出历史')
+        loaded_main = load_project(raw_main)
+        main_text = json.dumps(loaded_main.state['messages'], ensure_ascii=False)
+        for marker in ('首选情景A', '责任主体是', '拟合良好', '充分解释观测'):
+            self.assertNotIn(marker, main_text)
+        self.assertIn(normal, main_text)
+        # Prompt-only boundary is present too, but protection above is actual server-side guard (not prompt-only).
+        calls = factory_ok.return_value.chat.completions.create.call_args.kwargs
+        system_prompt = calls['messages'][0]['content']
+        for marker in ('只读来源复核', '禁止重新计算', '不保存', '不关联真实企业', '零负荷', '绝对拟合', '监测规范', '精确钟点'):
+            self.assertIn(marker, system_prompt)
+
+
+if __name__ == '__main__':
+    unittest.main()

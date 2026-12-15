@@ -284,6 +284,7 @@ def publish_snapshot(session,info,snapshot,directory,restored):
     session._vision_image_cache={}
     session._source_retest_previews={}
     session._retest_issued_snapshots={}
+    session._last_source_candidates=None
     session.analysis_revision=max(revision,session.analysis_revision)+1
     session.project_id=info['id']
     session.project_revision=info['revision']

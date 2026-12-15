@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 import csv
 import hashlib
@@ -1136,4 +1137,21 @@ def build_candidate_preview(session, request):
             '候选清单不给出责任认定或概率，最低误差也不能作为唯一来源依据。',
         ],
     }
-    return _safe(response)
+    result = _safe(response)
+    # Stage D read-only review may only cite server-generated Stage A snapshots (never client prose).
+    session._last_source_candidates = {
+        'sample_id': warning['sample_id'],
+        'candidate_input_digest': input_digest,
+        'alignment_fingerprint': alignment['fingerprint'],
+        'scope': {
+            'project_id': session.project_id or None,
+            'analysis_revision': session.analysis_revision,
+            'results_revision': session.results_revision,
+            'data_version': data_version,
+            'warning_sample_id': warning['sample_id'],
+            'candidate_input_digest': input_digest,
+            'alignment_fingerprint': alignment['fingerprint'],
+        },
+        'result': deepcopy(result),
+    }
+    return result

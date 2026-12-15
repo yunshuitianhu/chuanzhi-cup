@@ -92,6 +92,19 @@ def _clip(value, limit):
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def _clip_with_tail(text, limit, tail):
+    text = str(text or '').strip()
+    tail = _clip(tail, max(1, limit // 2)).strip()
+    if not tail:
+        return _clip(text, limit)
+    if len(text) + len(tail) + 2 <= limit:
+        return text + '\n' + tail
+    keep = limit - len(tail) - 2
+    if keep <= 0:
+        return tail[-limit:]
+    return text[:keep].rstrip() + '…\n' + tail
+
+
 def _preview_cache(session):
     cache = getattr(session, '_source_retest_previews', None)
     if not isinstance(cache, dict):
@@ -929,12 +942,15 @@ def _draft_seed(hypothesis, suggestion, prediction_info, comparison):
             f"样品类型：{suggestion['sample_type']['model_output']}；{suggestion['sample_type']['field_guidance']}",
             f"本假设在目标点相对时段预测值约 {predicted_text}（模型预测，需复核，不是实测，也不是规范要求）。",
         ]
+        base_plan = '\n'.join(plan_lines)
         if suggestion.get('indistinguishable_groups'):
-            plan_lines.append('不可区分保留假设组：' + '；'.join(
+            group_note = '不可区分保留假设组：' + '；'.join(
                 f"{'、'.join(group['labels'])}（预测约 {group['predicted_mgL']:.4g} {metric_unit}）"
                 '现有条件下一次采样无法区分，不能选优/排除组内任一假设，需扩大相对时段或补充资料'
-                for group in suggestion['indistinguishable_groups']))
-        plan = _clip('\n'.join(plan_lines), 3000)
+                for group in suggestion['indistinguishable_groups'])
+            plan = _clip_with_tail(base_plan, 3000, group_note)
+        else:
+            plan = _clip(base_plan, 3000)
     else:
         location = ''
         indicators = [metric_key]
@@ -1129,6 +1145,7 @@ def _build_preview_payload(session, comparison):
             for hid, record in snapshot_bundle.items()
         },
         'confirmed_hypotheses': [],
+        'result': _safe(result),
     }
     return _safe(result)
 
@@ -1295,7 +1312,7 @@ def confirm_source_retest(session, payload):
     if not isinstance(issued, dict):
         issued = {}
         setattr(session, '_retest_issued_snapshots', issued)
-    issued[provenance['snapshot_digest']] = {
+    issued[(provenance['snapshot_digest'], provenance['request_id'])] = {
         'comparison_id': provenance['comparison_id'],
         'input_fingerprint': provenance['input_fingerprint'],
         'model_conditions_digest': provenance['model_conditions_digest'],

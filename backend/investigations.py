@@ -187,7 +187,7 @@ def _retest_evidence_current(session, item):
     issued = getattr(session, '_retest_issued_snapshots', None)
     if not isinstance(issued, dict):
         return 'stale'
-    record = issued.get(provenance['snapshot_digest'])
+    record = issued.get((provenance['snapshot_digest'], provenance['request_id']))
     if not isinstance(record, dict):
         return 'stale'
     if (record.get('comparison_id') != provenance['comparison_id']
@@ -298,6 +298,14 @@ def validate_board(board):
         if not isinstance(item['id'], str) or len(item['id']) != 36 or item['id'] in ids:
             raise ValueError('排查任务标识无效')
         ids.add(item['id']); Draft.model_validate(item['draft'])
+        if not isinstance(item['history'], list) or len(item['history']) > 20:
+            raise ValueError('排查任务修改历史无效')
+        for event in item['history']:
+            if not isinstance(event, dict) or set(event) != {'at','draft','review_context'} or not isinstance(event['at'], str):
+                raise ValueError('排查任务修改历史字段无效')
+            Draft.model_validate(event['draft'])
+            if event['review_context'] is not None:
+                check_fp(event['review_context'])
         origin = item['origin']
         base_origin = {'fingerprints', 'filename', 'identity'}
         optional_origin = {'analysis_card', 'retest_evidence'}
@@ -345,11 +353,3 @@ def validate_board(board):
             if not isinstance(ref, dict) or set(ref) != {'bundle_id','position','excerpt','captured_at'} or not isinstance(ref['excerpt'], str) or len(ref['excerpt']) > 10000:
                 raise ValueError('排查记录关联无效')
             Reference.model_validate({k: ref[k] for k in ('bundle_id','position')})
-        if not isinstance(item['history'], list) or len(item['history']) > 20:
-            raise ValueError('排查任务修改历史无效')
-        for event in item['history']:
-            if not isinstance(event, dict) or set(event) != {'at','draft','review_context'} or not isinstance(event['at'], str):
-                raise ValueError('排查任务修改历史字段无效')
-            Draft.model_validate(event['draft'])
-            if event['review_context'] is not None:
-                check_fp(event['review_context'])

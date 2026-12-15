@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from water_quality_mcp.src.water_quality_mcp.agent_safety import citation_catalog
 from water_quality_mcp.src.water_quality_mcp.analysis import quality_report
@@ -79,7 +79,40 @@ class ImageAssetContext(ContextScope):
     asset_revision: str = Field(min_length=64,max_length=64,pattern=r'^[0-9a-f]{64}$')
 
 
-ContextRequest = Annotated[Union[SampleContext,TimeContext,VideoContext,RagContext,TextContext,ImageAssetContext,ScenarioContext], Field(discriminator='kind')]
+class SourceReviewContext(ContextScope):
+    kind: Literal['source_review']
+    stage: Literal['candidates','comparison','retest']
+    sample_id: int | None = Field(None,ge=0)
+    candidate_input_digest: str | None = Field(None,pattern=r'^[0-9a-f]{64}$')
+    comparison_id: str | None = Field(None,pattern=r'^[0-9a-f]{32}$')
+    preview_id: str | None = Field(None,min_length=1,max_length=64)
+    task_id: str | None = Field(None,min_length=1,max_length=64)
+
+    @model_validator(mode='after')
+    def _stage_fields(self):
+        if self.stage=='candidates':
+            if (self.sample_id is None or self.candidate_input_digest is None
+                    or any(value is not None for value in (self.comparison_id,self.preview_id,self.task_id))):
+                raise ValueError('阶段A复核选择字段无效')
+        elif self.stage=='comparison':
+            if (self.comparison_id is None
+                    or any(value is not None for value in (self.sample_id,self.candidate_input_digest,
+                                                           self.preview_id,self.task_id))):
+                raise ValueError('阶段B复核选择字段无效')
+        else:
+            if (int(bool(self.preview_id))+int(bool(self.task_id))) != 1 or any(
+                    value is not None for value in (self.sample_id,self.candidate_input_digest,self.comparison_id)):
+                raise ValueError('阶段C复核选择字段无效')
+            from uuid import UUID
+            ident=self.preview_id or self.task_id
+            try:
+                if str(UUID(ident))!=ident: raise ValueError()
+            except (ValueError,AttributeError,TypeError) as exc:
+                raise ValueError('阶段C复核标识无效') from exc
+        return self
+
+
+ContextRequest = Annotated[Union[SampleContext,TimeContext,VideoContext,RagContext,TextContext,ImageAssetContext,ScenarioContext,SourceReviewContext], Field(discriminator='kind')]
 
 
 def _clean(value):
@@ -402,10 +435,18 @@ def _scenario(session, payload):
             'path': '/river', 'anchor': 'river-pollution'}
 
 
+def _source_review(session, payload):
+    from .source_review import build_review_context
+    return build_review_context(session, payload)
+
+
 def create_context(session,payload):
     _check_request_scope(session,payload)
-    selected={'scenario':_scenario,'sample':_sample,'time_range':_time_range,'video_frame':_video,
-        'rag_excerpt':_rag,'text_quote':select_text,'image_asset':_image_asset}[payload.kind](session,payload)
+    if payload.kind=='source_review':
+        selected=_source_review(session,payload)
+    else:
+        selected={'scenario':_scenario,'sample':_sample,'time_range':_time_range,'video_frame':_video,
+            'rag_excerpt':_rag,'text_quote':select_text,'image_asset':_image_asset}[payload.kind](session,payload)
     ident=uuid4().hex
     card={'id':ident,'kind':payload.kind,'title':selected['title'],'summary':selected['summary'],
         'notice':selected.get('notice',BASE_NOTICE),'scope':scope(session),'selection':selected['selection'],
@@ -439,6 +480,14 @@ def resolve_context(session, ident):
             raise HTTPException(409,str(exc)) from exc
     if entry['public']['kind']=='scenario':
         _latest_comparison(session, entry['public']['selection'].get('comparison_id'))
+    if entry['public']['kind']=='source_review':
+        from .source_review import validate_source_review
+        review=validate_source_review(session, entry['public']['selection'])
+        public=deepcopy(entry['public'])
+        return {'public':public,
+            'payload':_safe({'kind':'source_review','selection':public['selection'],
+                'data_identity':public.get('data_identity'),'source_review':review}),
+            'catalog':{}}
     return deepcopy(entry)
 
 

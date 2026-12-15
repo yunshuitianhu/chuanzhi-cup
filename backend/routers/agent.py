@@ -43,6 +43,8 @@ def start_run(session, message, auto, context_id=None):
         selected = resolve_context(session,context_id) if context_id is not None else None
         run = AgentRun(session.analysis_revision, auto, managed=True)
         run.question_context = selected
+        if selected and selected.get('public', {}).get('kind') == 'source_review':
+            run.readonly_review = True
     except BaseException:
         session.operation_lock.release()
         raise
