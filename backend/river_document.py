@@ -348,6 +348,10 @@ def _trace_block(report: "_ReportBuilder", trace: dict | None, prediction: dict 
     if isinstance(top, dict) and top not in candidates:
         candidates.insert(0, top)
     if candidates:
+        review = _dict(prediction.get("假设核验"))
+        if review:
+            report.body("排序敏感性：" + _text(review.get("摘要")))
+            report.body("反证与复测：" + _text(review.get("反证与复测")))
         report.table(
             ["候选", "类型", "距离 m", "排序分", "数据来源", "匹配指标"],
             [

@@ -21,6 +21,27 @@ def rows():
 
 
 class SourcePredictionTests(unittest.TestCase):
+    def test_challenge_includes_candidates_below_display_cutoff(self):
+        items = [{'名称': f'近端{i}', 'distance': i} for i in range(5)]
+        items.append({'名称': '远端', 'distance': 490, '主要污染物': '氨氮'})
+        result = predict_sources(items, pollutants=['氨氮'])
+        self.assertEqual(len(result['候选企业']), 5)
+        self.assertEqual(result['首选企业']['名称'], '近端0')
+        distance, indicator, sources = result['假设核验']['逐项检验']
+        self.assertEqual(distance['首位示例'], ['远端'])
+        self.assertTrue(distance['首位变化'])
+        self.assertFalse(indicator['首位变化'] or sources['首位变化'])
+        self.assertIn('沿河距离', prediction_text(result))
+        self.assertIn('无源情景', prediction_text(result))
+
+    def test_challenge_respects_ties_singletons_and_synthetic_data(self):
+        tied = predict_sources([{'名称': n, 'distance': 10} for n in ('乙','甲')])
+        self.assertIn('同步核查', prediction_text(tied))
+        self.assertEqual(tied['假设核验']['逐项检验'][0]['首位数量'], 2)
+        self.assertIn('无法比较', prediction_text(predict_sources(rows()[:1])))
+        self.assertNotIn('假设核验', predict_sources([]))
+        self.assertNotIn('假设核验', predict_sources(rows(), identity={'kind':'synthetic'}))
+
     def test_ranking_returns_named_top_and_explains_non_probability_score(self):
         result = predict_sources(rows(), radius_m=500, pollutants=['氨氮'])
         self.assertEqual(result['首选企业']['名称'], '受控甲公司')

@@ -148,6 +148,7 @@ class RiverDocumentExportTests(unittest.TestCase):
             '未纳入企业数': 2, '作用域': scope,
             '生成时间': '2026-12-09T04:00:00+00:00',
             '直接回答': '预测首选候选：候选企业甲。',
+            '假设核验': {'摘要': '距离项影响名单', '反证与复测': '同步采集对照样本'},
         }
         trace = {
             '搜索中心': '23.100000, 113.200000', '搜索半径_m': 500, '补充候选数': 0,
@@ -191,6 +192,8 @@ class RiverDocumentExportTests(unittest.TestCase):
         text = self._document_text(response.content)
         self.assertIn('重度黑臭', text)
         self.assertIn('候选企业甲', text)
+        self.assertIn('距离项影响名单', text)
+        self.assertIn('同步采集对照样本', text)
         self.assertIn('88.5', text)
         self.assertIn('排序分=65×距离接近度', text)
         self.assertIn('受控治理案例甲', text)

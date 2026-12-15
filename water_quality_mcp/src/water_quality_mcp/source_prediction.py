@@ -61,6 +61,35 @@ def _distance(row, center):
     return None
 
 
+def _challenge_ranking(ranked, components):
+    """在截取前五名之前逐项撤掉加分，比较全部并列第一，保持原排序不变。"""
+    leaders = {row['名称'] for row in ranked if row['排序分'] == ranked[0]['排序分']}
+    checks = []
+    for index, factor in enumerate(('距离', '指标匹配', '多来源')):
+        scores = {name: round(sum(parts[:index] + parts[index+1:]), 1)
+                  for name, parts in components.items()}
+        best = max(scores.values())
+        names = sorted(name for name, score in scores.items() if score == best)
+        checks.append({'移除因素': factor, '首位变化': set(names) != leaders,
+                       '首位数量': len(names), '首位示例': names[:3]})
+    changed = [item['移除因素'] for item in checks if item['首位变化']]
+    if len(ranked) == 1:
+        summary = '仅有一个可定位候选，无法比较排序稳定性。'
+    elif changed:
+        summary = '分别去掉以下因素的加分时，首位名单会变化：' + '、'.join(changed) + '。'
+    else:
+        summary = '逐项去掉加分后首位名单不变，仍需独立核实。'
+    if len(leaders) > 1:
+        summary += '并列候选应同步核查。'
+    if '距离' in changed:
+        summary += '先核实水流路径，直线距离不能代替沿河距离。'
+    plan = ('核对排口连接与排放记录。若确认无入河通路，应排除该路径。'
+            '确认流向后，在排口上下游同步复测' +
+            ('、'.join(ranked[0]['匹配指标']) if len(leaders) == 1 and ranked[0]['匹配指标'] else '异常指标') +
+            '。仅在排口与模型桩号已配准时，对照有源和无源情景；若实测未出现预计增量，复核时段、流量和其他来源。')
+    return {'逐项检验': checks, '摘要': summary, '反证与复测': plan}
+
+
 def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutants=()):
     """仅对范围内可定位企业/排口候选排序；全国无坐标许可证不进入首选。"""
     radius = _number(radius_m) or 500
@@ -107,9 +136,12 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
             if pollutant and pollutant in declared:
                 existing['匹配指标'].add(pollutant)
     ranked = []
+    components = {}
     for entry in groups.values():
         near = max(0., 1 - entry['距离_m'] / radius)
-        entry['排序分'] = round(65 * near + 25 * bool(entry['匹配指标']) + 10 * (len(entry['数据来源']) > 1), 1)
+        parts = (65 * near, 25 * bool(entry['匹配指标']), 10 * (len(entry['数据来源']) > 1))
+        components[entry['名称']] = parts
+        entry['排序分'] = round(sum(parts), 1)
         entry['数据来源'] = sorted(entry['数据来源'])
         entry['匹配指标'] = sorted(entry['匹配指标'])
         entry['距离_m'] = round(entry['距离_m'], 1)
@@ -131,6 +163,7 @@ def predict_sources(rows, *, center=None, radius_m=500, identity=None, pollutant
     ranked.sort(key=lambda row: (-row['排序分'], row['距离_m'], row['名称']))
     if ranked:
         result.update(状态='predicted', 首选企业=ranked[0], 候选企业=ranked[:5],
+                      假设核验=_challenge_ranking(ranked, components),
                       同分候选=[row['名称'] for row in ranked if row['排序分'] == ranked[0]['排序分']],
                       预测方向='优先核查首选候选与当前河段的排口连接和同期排放。')
     if result['未纳入企业数']:
@@ -149,4 +182,8 @@ def prediction_text(prediction):
         text += '备选：' + '、'.join(others) + '。'
     if len(prediction['同分候选']) > 1:
         text += '同分候选：' + '、'.join(prediction['同分候选']) + '，现有依据不能区分先后。'
-    return text + '这是候选预测，不代表已确认排放或责任。'
+    text += '这是候选预测，不代表已确认排放或责任。'
+    review = prediction.get('假设核验')
+    if review:
+        text += ' 排序敏感性：' + review['摘要'] + ' 反证与复测：' + review['反证与复测']
+    return text
