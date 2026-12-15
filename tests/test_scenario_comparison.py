@@ -1,4 +1,9 @@
 """同求解器受控回放测试，只验证情景对照逻辑。"""
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
@@ -6,8 +11,12 @@ import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
+from backend.agent.loop import run_agent
+from backend.agent.progress import AgentRun
 from backend.main import app
-from backend.session import STORE
+from backend.projects import repository
+from backend.question_context import resolve_context
+from backend.session import STORE, Session
 from river_model.fixtures import uniform_hydro
 from river_model.observations import sample_water_quality
 from river_model.wq_engine import solve_water_quality
@@ -15,6 +24,11 @@ from river_model.wq_engine import solve_water_quality
 
 class ScenarioTests(unittest.TestCase):
     def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='scenario-test-')
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {'WQ_PROJECT_HOME': str(Path(self.tmp.name) / 'home')})
+        self.env.start()
+        self.addCleanup(self.env.stop)
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.headers = {'X-Session-Id': self.client.get('/api/session').headers['X-Session-Id']}
@@ -127,3 +141,98 @@ class ScenarioTests(unittest.TestCase):
         fresh = select().json()
         self.session.df.loc[0, 'ammonia_nitrogen'] += .5
         self.assertEqual(self.client.get('/api/agent/context/'+fresh['id'], headers=self.headers).status_code, 409)
+
+    def saved_other_project(self):
+        other = Session(id='other-project-session')
+        other.df = pd.DataFrame({
+            'datetime': pd.date_range('2025-01-02 00:00:00', periods=2, freq='30s'),
+            'latitude': 0., 'longitude': [0., 0.00001],
+            'ammonia_nitrogen': [7777., 8888.], 'dissolved_oxygen': [1., 2.]})
+        other.data_filename = '项目B唯一标记_7777.csv'
+        info = repository().write(other, '项目B唯一标记', new=True, bind_session=False)
+        return info['id']
+
+    def review_context(self):
+        result = self.run_case()
+        body = dict(kind='scenario', comparison_id=result['comparison_id'], project_id=None,
+                    analysis_revision=self.session.analysis_revision, results_revision=self.rev)
+        response = self.client.post('/api/agent/context', headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    @staticmethod
+    def tool_chunk(name, arguments, call_id='tool-call'):
+        return NS(choices=[NS(delta=NS(content=None, tool_calls=[NS(index=0, id=call_id,
+            function=NS(name=name, arguments=json.dumps(arguments)))]) , finish_reason='tool_calls')])
+
+    @staticmethod
+    def text_chunk(text):
+        return NS(choices=[NS(delta=NS(content=text, tool_calls=None), finish_reason='stop')])
+
+    def test_scenario_review_blocks_cross_project_tool_before_dispatch(self):
+        other_id = self.saved_other_project()
+        card = self.review_context()
+        entry = resolve_context(self.session, card['id'])
+        from backend.agent import loop as agent_loop
+        real_execute = agent_loop.execute_tool
+        arguments = {'category': 'monitoring_records', 'project_id': other_id}
+        for _ in range(2):
+            run = AgentRun(self.session.analysis_revision)
+            run.question_context = entry
+            calls = []
+            def spy(name, args, *rest, **kwargs):
+                calls.append((name, args))
+                return real_execute(name, args, *rest, **kwargs)
+            with patch('backend.agent.loop.resolve_api_key', return_value='mock-only'), \
+                    patch('backend.agent.loop.OpenAI') as factory, \
+                    patch.object(agent_loop, 'execute_tool', side_effect=spy):
+                factory.return_value.chat.completions.create.return_value = [
+                    self.tool_chunk('read_project_data', arguments, 'read-other')]
+                frames = list(run_agent(self.session, '请复核这组情景', run=run))
+            self.assertIn('event: error', frames[-1])
+            self.assertIn('当前项目数据', frames[-1])
+            self.assertEqual([name for name, _ in calls], ['get_data_summary'])
+            text = ''.join(frames) + json.dumps(self.session.messages, ensure_ascii=False) \
+                + json.dumps(self.session.tool_evidence, ensure_ascii=False)
+            self.assertNotIn('项目B唯一标记', text)
+            self.assertNotIn('7777', text)
+            self.assertFalse(getattr(self.session, '_project_snapshot_cache', {}))
+        self.assertEqual(self.session.full_messages, [])
+
+    def test_normal_chat_can_still_read_saved_other_project(self):
+        other_id = self.saved_other_project()
+        run = AgentRun(self.session.analysis_revision)
+        arguments = {'category': 'monitoring_records', 'project_id': other_id}
+        from backend.agent import loop as agent_loop
+        real_execute = agent_loop.execute_tool
+        calls = []
+        def spy(name, args, *rest, **kwargs):
+            calls.append((name, args))
+            return real_execute(name, args, *rest, **kwargs)
+        with patch('backend.agent.loop.resolve_api_key', return_value='mock-only'), \
+                patch('backend.agent.loop.OpenAI') as factory, \
+                patch.object(agent_loop, 'execute_tool', side_effect=spy):
+            factory.return_value.chat.completions.create.side_effect = [
+                [self.tool_chunk('read_project_data', arguments, 'read-other')],
+                [self.text_chunk('已读取指定项目目录。')]]
+            frames = list(run_agent(self.session, '读取另一个项目目录。', run=run))
+        self.assertIn('"status": "succeeded"', frames[-1])
+        self.assertEqual(calls, [('read_project_data', arguments)])
+        self.assertIn('项目B唯一标记', json.dumps(self.session.full_messages, ensure_ascii=False))
+        self.assertIn('7777', json.dumps(self.session.full_messages, ensure_ascii=False))
+
+    def test_scenario_context_cannot_mix_with_auto_analysis(self):
+        card = self.review_context()
+        with patch('backend.routers.agent.start_run') as start:
+            response = self.client.post('/api/agent/chat', headers=self.headers,
+                json={'message': '请开始自动分析。', 'auto': True, 'context_id': card['id']})
+        self.assertEqual(response.status_code, 422)
+        start.assert_not_called()
+        self.assertEqual(self.client.get('/api/agent/context/'+card['id'], headers=self.headers).status_code, 200)
+        from fastapi import HTTPException
+        from backend.routers.agent import start_run
+        with self.assertRaises(HTTPException) as caught:
+            start_run(self.session, '自动分析', True, card['id'])
+        self.assertEqual(caught.exception.status_code, 422)
+        self.assertTrue(self.session.operation_lock.acquire(blocking=False))
+        self.session.operation_lock.release()

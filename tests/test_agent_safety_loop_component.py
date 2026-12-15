@@ -108,6 +108,50 @@ class LoopCompletionComponentTests(unittest.TestCase):
                 self.assertEqual([call.args[0] for call in dispatch.call_args_list], ['get_data_summary'])
                 self.assertIn('零负荷也符合', ''.join(frames))
 
+    def test_scenario_review_skips_generic_overview_sections(self):
+        run = self.loop.AgentRun(1, False)
+        run.question_context = {'public':{'kind':'scenario','summary':'零负荷也符合。'},
+                                'payload':{'comparison':{'matched':5}}}
+        with patch.object(self.loop,'resolve_api_key',return_value='mock-only'), \
+                patch.object(self.loop,'OpenAI') as factory, \
+                patch.object(self.loop,'execute_tool',return_value=(outcome(),False)) as dispatch:
+            factory.return_value.chat.completions.create.return_value = [
+                chunk(text='零负荷与当前源均在容限内，需扩大采样时空范围复核。')]
+            frames = list(self.loop.run_agent(self.session,'请分析这段河道的污染情况',run=run))
+            self.assertIn('"status": "succeeded"',frames[-1])
+            self.assertNotIn('本轮说明尚未完整覆盖',''.join(frames))
+            messages = factory.return_value.chat.completions.create.call_args.kwargs['messages']
+            self.assertNotIn('## 河道污染情况',messages[0]['content'])
+            self.assertEqual([call.args[0] for call in dispatch.call_args_list],['get_data_summary'])
+
+    def test_nonempty_project_id_blocked_only_in_scenario_review(self):
+        argument=json.dumps({'category':'monitoring_records','project_id':'f'*32})
+        run = self.loop.AgentRun(1, False)
+        run.question_context = {'public':{'kind':'scenario','summary':'零负荷也符合。'},
+                                'payload':{'comparison':{'matched':5}}}
+        with patch.object(self.loop,'resolve_api_key',return_value='mock-only'), \
+                patch.object(self.loop,'OpenAI') as factory, \
+                patch.object(self.loop,'execute_tool',return_value=(outcome(),False)) as dispatch:
+            factory.return_value.chat.completions.create.return_value = [
+                chunk(name='read_project_data',args=argument)]
+            frames = list(self.loop.run_agent(self.session,'复核这个情景',run=run))
+            self.assertIn('event: error',frames[-1])
+            self.assertIn('当前项目数据',frames[-1])
+            self.assertEqual([call.args[0] for call in dispatch.call_args_list],['get_data_summary'])
+        self.session = NS(analysis_revision=1,results_revision=1,agent_run=None,analysis_status='idle',
+            analysis_done=False,analysis_steps={},tool_evidence={},data_identity={'kind':'synthetic'},
+            full_messages=[],messages=[],df=None,video_frames=[],black_spots=None)
+        normal_run = self.loop.AgentRun(1, False)
+        with patch.object(self.loop,'resolve_api_key',return_value='mock-only'), \
+                patch.object(self.loop,'OpenAI') as factory, \
+                patch.object(self.loop,'execute_tool',return_value=(outcome(),False)) as dispatch:
+            factory.return_value.chat.completions.create.side_effect = [
+                [chunk(name='read_project_data',args=argument)],[chunk(text='已读取指定项目目录。')]]
+            frames = list(self.loop.run_agent(self.session,'读取另一个项目',run=normal_run))
+            self.assertIn('"status": "succeeded"',frames[-1])
+            self.assertEqual([call.args[0] for call in dispatch.call_args_list],['read_project_data'])
+            self.assertEqual(dispatch.call_args_list[0].args[1], json.loads(argument))
+
     def test_unknown_citation_does_not_commit_success(self):
         frames = self.run_sequence([[chunk(name='search_treatment_cases')],
             [chunk(text='结论[证据ID:伪造.md_9]')]])

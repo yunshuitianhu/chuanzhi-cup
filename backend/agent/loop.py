@@ -169,15 +169,16 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
     system_prompt += '\n当前数据身份（服务器核对）：' + json.dumps(session.data_identity, ensure_ascii=False)
     from water_quality_mcp.src.water_quality_mcp.river_answer import (
         requires_overview, OVERVIEW_PROMPT, missing_overview_sections, missing_sections_notice)
-    overview_required = requires_overview(user_text, auto=auto, has_data=session.df is not None,
-        first_answer=not any(m.get('role')=='assistant' and m.get('evidence') for m in session.messages),
-        selected_context=bool(getattr(run,'question_context',None)))
-    if overview_required:
-        system_prompt += OVERVIEW_PROMPT
     question_context = getattr(run,'question_context',None)
     question_card = deepcopy(question_context['public']) if question_context else None
     sample_context = bool(question_card and question_card.get('kind') == 'sample')
     scenario_context = bool(question_card and question_card.get('kind') == 'scenario')
+    # 情景复核使用专用输出约束，不被通用四段概览要求误判为 partial。
+    overview_required = requires_overview(user_text, auto=auto, has_data=session.df is not None,
+        first_answer=not any(m.get('role')=='assistant' and m.get('evidence') for m in session.messages),
+        selected_context=bool(question_context)) and not scenario_context
+    if overview_required:
+        system_prompt += OVERVIEW_PROMPT
     review_tools = {'get_data_summary', 'get_project_data_catalog', 'read_project_data'}
     if scenario_context:
         system_prompt += (
@@ -451,6 +452,9 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
                     args = json.loads(call["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
                     args = None
+                if (scenario_context and isinstance(args, dict)
+                        and args.get('project_id') not in (None, '')):
+                    raise ValueError('情景复核只能读取当前项目数据，已阻止访问其他项目。')
                 blocked_by = None
                 if auto and name == 'generate_final_report' and isinstance(args, dict):
                     for prerequisite in report_prerequisites(session):

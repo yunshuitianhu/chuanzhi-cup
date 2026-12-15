@@ -38,9 +38,9 @@ def start_run(session, message, auto, context_id=None):
     if not session.operation_lock.acquire(blocking=False):
         raise HTTPException(409,'当前会话正在处理任务，请等待当前调用收尾后重试',headers={'X-Session-Conflict':'busy'})
     try:
+        if auto and context_id is not None:
+            raise HTTPException(422,'选中对象追问不与完整自动分析混用，请先移除选择再运行自动分析。')
         selected = resolve_context(session,context_id) if context_id is not None else None
-        if auto and selected and selected['public']['kind'] == 'scenario':
-            raise HTTPException(400, '请使用普通提问复核情景，自动分析需另行启动。')
         run = AgentRun(session.analysis_revision, auto, managed=True)
         run.question_context = selected
     except BaseException:
