@@ -56,6 +56,11 @@ class VideoContext(ContextScope):
     video_revision: str = Field(min_length=64,max_length=64,pattern=r'^[0-9a-f]{64}$')
 
 
+class ScenarioContext(ContextScope):
+    kind: Literal['scenario']
+    comparison_id: str = Field(pattern=r'^[0-9a-f]{32}$', max_length=32)
+
+
 class RagContext(ContextScope):
     kind: Literal['rag_excerpt']
     retrieval_id: str = Field(min_length=32,max_length=32,pattern=r'^[0-9a-f]{32}$')
@@ -74,7 +79,7 @@ class ImageAssetContext(ContextScope):
     asset_revision: str = Field(min_length=64,max_length=64,pattern=r'^[0-9a-f]{64}$')
 
 
-ContextRequest = Annotated[Union[SampleContext,TimeContext,VideoContext,RagContext,TextContext,ImageAssetContext], Field(discriminator='kind')]
+ContextRequest = Annotated[Union[SampleContext,TimeContext,VideoContext,RagContext,TextContext,ImageAssetContext,ScenarioContext], Field(discriminator='kind')]
 
 
 def _clean(value):
@@ -359,9 +364,38 @@ def _rag(session,payload):
         'excerpt':snippet['text'],'notice':notice,'anchor':'rag-search'}
 
 
+def remember_comparison(session, result):
+    """仅保留本会话最近一次成功计算。客户端只能选择令牌，不能提交自己的误差表。"""
+    ident = uuid4().hex
+    session._last_comparison = (ident, scope(session), deepcopy(result))
+    return ident
+
+
+def _latest_comparison(session, comparison_id):
+    cached = getattr(session, '_last_comparison', None)
+    if (not cached or cached[0] != comparison_id or cached[1] != scope(session)):
+        raise HTTPException(409, '情景对照已更新，请重新运行对照并选择当前结果。')
+    return cached[2]
+
+
+def _scenario(session, payload):
+    result = _latest_comparison(session, payload.comparison_id)
+    metric = '氨氮' if result['constituent'] == 'ammonia' else '溶解氧'
+    lines = [f"{row['label']} · " +
+             (f"计算桩号 {row['effective_m']:.6g} m · " if row['effective_m'] is not None else '') +
+             f"RMSE {row['rmse_mgL']:.6g} mg/L · " + ('容限内' if row['within'] else '超出')
+             for row in result['scenarios']]
+    return {'title': f"排放情景对照 · {metric} · {result['matched']} 条配准记录",
+            'summary': f"容限 {result['tolerance_mgL']} mg/L。{result['verdict']}",
+            'notice': BASE_NOTICE + ' 仅比较用户设定的单源情景，未对企业或排口归因。',
+            'selection': {'comparison_id': payload.comparison_id},
+            'excerpt': '\n'.join(lines), 'payload': {'comparison': result},
+            'path': '/river', 'anchor': 'river-pollution'}
+
+
 def create_context(session,payload):
     _check_request_scope(session,payload)
-    selected={'sample':_sample,'time_range':_time_range,'video_frame':_video,
+    selected={'scenario':_scenario,'sample':_sample,'time_range':_time_range,'video_frame':_video,
         'rag_excerpt':_rag,'text_quote':select_text,'image_asset':_image_asset}[payload.kind](session,payload)
     ident=uuid4().hex
     card={'id':ident,'kind':payload.kind,'title':selected['title'],'summary':selected['summary'],
@@ -394,6 +428,8 @@ def resolve_context(session, ident):
             get_media(session,selection.get('asset_id'),selection.get('asset_revision'))
         except MediaError as exc:
             raise HTTPException(409,str(exc)) from exc
+    if entry['public']['kind']=='scenario':
+        _latest_comparison(session, entry['public']['selection'].get('comparison_id'))
     return deepcopy(entry)
 
 

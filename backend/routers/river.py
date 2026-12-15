@@ -127,7 +127,9 @@ def compare_scenarios(payload: ComparisonRequest, session: Session = Depends(get
     if payload.revision != session.results_revision:
         raise HTTPException(409, '当前项目结果已变化，请刷新配准结果后重新对照')
     try:
-        return compare(session, payload)
+        from ..question_context import remember_comparison
+        result = compare(session, payload)
+        return {**result, 'comparison_id': remember_comparison(session, result)}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

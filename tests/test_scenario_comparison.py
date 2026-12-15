@@ -106,3 +106,24 @@ class ScenarioTests(unittest.TestCase):
         with patch('backend.scenario_comparison.solve_water_quality') as solve:
             self.run_case(400)
             solve.assert_not_called()
+
+    def test_review_uses_only_current_server_result(self):
+        result = self.run_case()
+        body = dict(kind='scenario', comparison_id=result['comparison_id'],
+                    project_id=None, analysis_revision=self.session.analysis_revision, results_revision=self.rev)
+        def select(**changes):
+            return self.client.post('/api/agent/context', headers=self.headers, json={**body, **changes})
+        self.assertEqual(select(verdict='指定来源').status_code, 422)
+        self.assertEqual(select(comparison_id='0'*32).status_code, 409)
+        card = select().json()
+        self.assertIn(result['verdict'], card['summary'])
+        self.assertIn('零负荷', card['excerpt'])
+        self.assertEqual(card['selection'], {'comparison_id': result['comparison_id']})
+        self.assertTrue(card['source_url'].startswith('/river?'))
+        self.run_case(tolerance_mgL=100.)
+        self.assertEqual(select().status_code, 409)
+        self.assertEqual(self.client.get('/api/agent/context/'+card['id'], headers=self.headers).status_code, 409)
+        body['comparison_id'] = self.run_case()['comparison_id']
+        fresh = select().json()
+        self.session.df.loc[0, 'ammonia_nitrogen'] += .5
+        self.assertEqual(self.client.get('/api/agent/context/'+fresh['id'], headers=self.headers).status_code, 409)
