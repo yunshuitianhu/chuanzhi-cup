@@ -282,6 +282,8 @@ def publish_snapshot(session,info,snapshot,directory,restored):
         setattr(session,key,restored[key])
     session._media_bytes=dict(getattr(snapshot,'media',{}) or {})
     session._vision_image_cache={}
+    session._source_retest_previews={}
+    session._retest_issued_snapshots={}
     session.analysis_revision=max(revision,session.analysis_revision)+1
     session.project_id=info['id']
     session.project_revision=info['revision']

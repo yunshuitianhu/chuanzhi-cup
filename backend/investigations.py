@@ -173,25 +173,111 @@ def update(session, task_id, payload):
     return board, item['id']
 
 
+def _retest_evidence_current(session, item):
+    origin = item.get('origin') if isinstance(item, dict) else None
+    if not isinstance(origin, dict) or 'retest_evidence' not in origin:
+        return None
+    from .retest_evidence import validate_provenance
+    try:
+        provenance = validate_provenance(origin.get('retest_evidence'))
+    except (ValueError, TypeError):
+        return 'invalid'
+    if provenance is None:
+        return 'invalid'
+    issued = getattr(session, '_retest_issued_snapshots', None)
+    if not isinstance(issued, dict):
+        return 'stale'
+    record = issued.get(provenance['snapshot_digest'])
+    if not isinstance(record, dict):
+        return 'stale'
+    if (record.get('comparison_id') != provenance['comparison_id']
+            or record.get('input_fingerprint') != provenance['input_fingerprint']
+            or record.get('model_conditions_digest') != provenance['model_conditions_digest']
+            or record.get('request_id') != provenance['request_id']
+            or record.get('hypothesis_id') != provenance['hypothesis_id']
+            or record.get('draft_hash') != provenance['draft_hash']):
+        return 'stale'
+    cached = getattr(session, '_last_source_comparison', None)
+    if not isinstance(cached, dict) or cached.get('comparison_id') != provenance['comparison_id']:
+        return 'stale'
+    try:
+        from .question_context import _latest_comparison
+        stored = _latest_comparison(session, provenance['comparison_id'])
+    except Exception:
+        return 'stale'
+    scope = stored.get('scope') if isinstance(stored, dict) else None
+    if not isinstance(scope, dict):
+        return 'stale'
+    if (provenance['input_fingerprint'] != scope.get('input_fingerprint')
+            or provenance['project_id'] != (session.project_id or None)
+            or provenance['analysis_revision'] != session.analysis_revision
+            or provenance['results_revision'] != session.results_revision
+            or provenance['data_version'] != scope.get('data_version')):
+        return 'stale'
+    snapshot = provenance['snapshot']
+    summary = snapshot['comparison_summary']
+    if provenance['model_conditions_digest'] != (stored.get('model_conditions') or {}).get('digest'):
+        return 'stale'
+    if summary['matched_set_digest'] != (stored.get('evidence') or {}).get('matched_set_digest'):
+        return 'stale'
+    current_summary = {
+        'status': stored.get('status') or '',
+        'outcome': stored.get('outcome') or '',
+        'matched': stored.get('matched') if isinstance(stored.get('matched'), int) else 0,
+        'tolerance_mgL': stored.get('tolerance_mgL'),
+        'tolerance_basis': (stored.get('tolerance') or {}).get('basis') or '',
+        'baseline_retained': stored.get('baseline_retained') is True,
+        'tied': stored.get('tied') is True,
+        'compatible_labels': list(stored.get('compatible_labels') or []),
+        'relative_groups': stored.get('relative_groups') or [],
+    }
+    for key, value in current_summary.items():
+        if summary.get(key) != value:
+            return 'stale'
+    if snapshot['synthetic'] != (stored.get('synthetic') is True):
+        return 'stale'
+    if snapshot['hypothesis']['evidence_refs'].get('matched_set_digest') != summary['matched_set_digest']:
+        return 'stale'
+    return 'current'
+
 def public_board(session):
     fp, scope = context(session)
     items = []
     for item in session.investigations['items']:
         basis = item['review_context'] or item['origin']['fingerprints']
-        stale = fp != basis
+        retest_status = _retest_evidence_current(session, item)
+        stale = fp != basis or retest_status in ('stale', 'invalid')
         ref = item['reference']
         reference_status = None
         if ref:
             bundle = find_bundle(session, ref['bundle_id'])
             reference_status = bundle_status(session, bundle)[0] if bundle else 'missing'
+        has_retest = retest_status is not None
+        effective = item['draft']['status']
+        if stale and (effective in ('reviewed', 'closed') or (has_retest and effective == 'open')):
+            effective = 'needs_recheck'
+        extra = {'retest_assisted': has_retest, 'retest_evidence_status': retest_status} if has_retest else {}
+        if has_retest:
+            extra['retest_evidence_reason'] = (
+                'current' if retest_status == 'current' else
+                'invalid' if retest_status == 'invalid' else
+                '原对照/项目/输入/模型摘要已变化、缓存不可用或非本会话服务端确认签发；来源快照保留仅供追溯，不能当作当前证据，需重新核对')
+        if has_retest and retest_status == 'stale':
+            extra['basis_status'] = 'stale'
+        if item['origin'].get('analysis_card'):
+            origin_label = 'AI 辅助建议，经用户确认加入'
+        elif has_retest:
+            origin_label = '阶段C模型复测建议，经用户编辑确认加入（非监测规范要求）'
+        else:
+            origin_label = '人工录入'
         items.append({**item, 'basis_status': 'stale' if stale else 'current',
-            'effective_status': 'needs_recheck' if stale and item['draft']['status'] in ('reviewed', 'closed') else item['draft']['status'],
+            'effective_status': effective,
             'reference_status': reference_status,
             'ai_assisted': bool(item['origin'].get('analysis_card')),
-            'origin_label': 'AI 辅助建议，经用户确认加入' if item['origin'].get('analysis_card') else '人工录入'})
+            'origin_label': origin_label, **extra})
     return {'revision': session.investigations['revision'], 'scope_id': scope, 'items': items,
         'persisted_project': bool(session.project_id), 'project_revision': session.project_revision,
-        'notice': '假设与笔记包含人工录入或经用户确认的 AI 建议，复测及复核须人工记录，均未独立核验；排查结束不代表确认污染源或法律责任。'}
+        'notice': '假设与笔记包含人工录入、经用户确认的 AI 建议或模型生成的阶段C复测建议快照，复测及复核须人工记录，均未独立核验；模型建议不是监测规范或法定/执法依据；排查结束不代表确认污染源或法律责任。'}
 
 
 def validate_board(board):
@@ -202,6 +288,7 @@ def validate_board(board):
         raise ValueError('排查任务数量无效')
     ids = set()
     card_sources, card_requests, card_previews = set(), set(), set()
+    retest_pairs, retest_requests = set(), set()
     def check_fp(fp):
         if not isinstance(fp, dict) or set(fp) != {'data', 'context'} or any(not isinstance(v, str) or len(v) != 64 for v in fp.values()):
             raise ValueError('排查任务数据依据无效')
@@ -212,8 +299,14 @@ def validate_board(board):
             raise ValueError('排查任务标识无效')
         ids.add(item['id']); Draft.model_validate(item['draft'])
         origin = item['origin']
-        if not isinstance(origin, dict) or set(origin) not in ({'fingerprints','filename','identity'}, {'fingerprints','filename','identity','analysis_card'}) or not isinstance(origin['filename'], str) or not isinstance(origin['identity'], dict):
+        base_origin = {'fingerprints', 'filename', 'identity'}
+        optional_origin = {'analysis_card', 'retest_evidence'}
+        if (not isinstance(origin, dict) or not base_origin <= set(origin)
+                or not set(origin) <= base_origin | optional_origin
+                or not isinstance(origin['filename'], str) or not isinstance(origin['identity'], dict)):
             raise ValueError('排查任务来源无效')
+        if 'analysis_card' in origin and 'retest_evidence' in origin:
+            raise ValueError('排查任务来源不能同时包含研判卡片与阶段C复测证据')
         check_fp(origin['fingerprints'])
         if 'analysis_card' in origin:
             from .analysis_cards_workflow import provenance_validate
@@ -225,6 +318,23 @@ def validate_board(board):
                     or provenance['preview_id'] in card_previews):
                 raise ValueError('研判卡片确认来源重复，无法安全恢复')
             card_sources.add(source); card_requests.add(provenance['request_id']); card_previews.add(provenance['preview_id'])
+        if 'retest_evidence' in origin:
+            from .retest_evidence import validate_provenance
+            provenance = validate_provenance(origin['retest_evidence'])
+            if provenance is None:
+                raise ValueError('复测证据来源标记无效')
+            pair = (provenance['preview_id'], provenance['hypothesis_id'])
+            if pair in retest_pairs or provenance['request_id'] in retest_requests:
+                raise ValueError('复测证据确认来源重复，无法安全恢复')
+            retest_pairs.add(pair)
+            retest_requests.add(provenance['request_id'])
+            retest_origin_draft = (item['history'][0]['draft']
+                                   if len(item['history']) < 20 and item['history']
+                                   else item['draft'] if not item['history'] else None)
+            if retest_origin_draft is not None:
+                from .retest_evidence import value_hash
+                if value_hash(retest_origin_draft) != provenance['draft_hash']:
+                    raise ValueError('复测证据草稿摘要不一致')
         if item['review_context'] is not None:
             check_fp(item['review_context'])
         for stamp in ('created_at','updated_at'):
