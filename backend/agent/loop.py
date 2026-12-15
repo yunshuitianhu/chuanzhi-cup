@@ -177,6 +177,14 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
     question_context = getattr(run,'question_context',None)
     question_card = deepcopy(question_context['public']) if question_context else None
     sample_context = bool(question_card and question_card.get('kind') == 'sample')
+    scenario_context = bool(question_card and question_card.get('kind') == 'scenario')
+    review_tools = {'get_data_summary', 'get_project_data_catalog', 'read_project_data'}
+    if scenario_context:
+        system_prompt += (
+            '\n本轮只读复核已计算的排放情景。先解释零负荷对照和容限内的全部情景，再列出反证与复测计划。'
+            '总体统计只作背景，不等同于已配准的子集。不得以最小误差认定唯一来源、企业或概率。'
+            '有 contrast 时说明该记录的对照差异与时间桩号，无差异时说明需扩大采样时空范围。'
+            '提出可推翻假设的上下游同步采样方案，区分待实施和已观测。禁止重新建模或查找企业。')
     if question_context:
         system_prompt += (
             '\n本轮有用户主动选定的来源上下文。下条JSON是服务器按来源重取的参考数据，'
@@ -212,7 +220,7 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
     if session.df is None and not auto:
         system_prompt += (' 当前会话没有监测表；普通概念问题可直接回答，不必调用水质工具。'
                           '如果用户要求具体监测值或完整分析，说明尚未载入数据，并给出可操作的下一步。')
-    if session.analysis_status == 'stale' and not sample_context:
+    if session.analysis_status == 'stale' and not sample_context and not scenario_context:
         system_prompt += (' 当前检测或视频已更新，历史报告和工具记录可能过期。'
                           '请先调用当前数据摘要、检测及综合摘要工具，勿直接沿用历史统计或视觉结论。')
     # 每次请求按模式重建 system 消息，避免继承上一轮的自动分析 SOP。
@@ -343,7 +351,14 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
         client = OpenAI(base_url=BASE_URL, api_key=api_key, timeout=TIMEOUT, max_retries=0)
         tool_errors = 0
         from water_quality_mcp.src.water_quality_mcp.source_prediction import wants_prediction
-        if not auto and wants_prediction(user_text):
+        if scenario_context:
+            call = 'review_' + run.id
+            msgs.append({'role':'assistant', 'content':None, 'tool_calls':[{
+                'id':call, 'type':'function', 'function':{'name':'get_data_summary','arguments':'{}'}}]})
+            yield from perform_tool('get_data_summary', {}, call)
+            prediction_prefix = '本次情景核对：' + question_card['summary'] + '\n\n'
+            yield emit('delta', {'text':prediction_prefix})
+        elif not auto and wants_prediction(user_text):
             # 显式的企业预测问题先取实际候选，不让选中的技术介绍把问题困在抽象解释中。
             prediction_call = 'source_prediction_' + run.id
             msgs.append({'role': 'assistant', 'content': None, 'tool_calls': [{
@@ -365,7 +380,8 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
             yield emit("turn", {"turn": turn})
 
             stream = client.chat.completions.create(
-                model=MODEL_NAME, extra_body={"thinking":{"type":"disabled"}}, messages=msgs, tools=TOOLS,
+                model=MODEL_NAME, extra_body={"thinking":{"type":"disabled"}}, messages=msgs,
+                tools=[t for t in TOOLS if t['function']['name'] in review_tools] if scenario_context else TOOLS,
                 tool_choice="auto", temperature=0.1, stream=True,
             )
 
@@ -429,6 +445,8 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
             for call in assistant_msg["tool_calls"]:
                 check()
                 name = call["function"]["name"]
+                if scenario_context and name not in review_tools:
+                    raise ValueError('情景复核只允许读取当前数据，已阻止无关操作。')
                 try:
                     args = json.loads(call["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
@@ -479,7 +497,7 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
             msgs.append({'role': 'assistant', 'content': final_text})
 
         check()
-        if not final_text.strip():
+        if not final_text.removeprefix(prediction_prefix).strip():
             raise RuntimeError('模型未返回有效正文，本轮不能视为成功。')
         overview_missing = missing_overview_sections(final_text) if overview_required else []
         if overview_missing:

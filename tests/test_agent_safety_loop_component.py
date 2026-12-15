@@ -92,6 +92,22 @@ class LoopCompletionComponentTests(unittest.TestCase):
             factory.return_value.close.assert_called_once()
         return frames
 
+    def test_scenario_review_uses_summary_never_enterprise_or_model_writes(self):
+        for answer, expected in [(chunk(text='无法区分，请复测。'), 'done'),
+                                 (chunk(name='run_hydrodynamic_simulation'), 'error'),
+                                 (chunk(text=' '), 'error')]:
+            run = self.loop.AgentRun(1, False)
+            run.question_context = {'public':{'kind':'scenario','summary':'零负荷也符合。'},
+                                    'payload':{'comparison':{'matched':5}}}
+            with patch.object(self.loop,'resolve_api_key',return_value='mock-only'), \
+                    patch.object(self.loop,'OpenAI') as factory, \
+                    patch.object(self.loop,'execute_tool',return_value=(outcome(),False)) as dispatch:
+                factory.return_value.chat.completions.create.return_value = [answer]
+                frames = list(self.loop.run_agent(self.session,'预测污染源是哪家企业',run=run))
+                self.assertIn('event: '+expected, frames[-1])
+                self.assertEqual([call.args[0] for call in dispatch.call_args_list], ['get_data_summary'])
+                self.assertIn('零负荷也符合', ''.join(frames))
+
     def test_unknown_citation_does_not_commit_success(self):
         frames = self.run_sequence([[chunk(name='search_treatment_cases')],
             [chunk(text='结论[证据ID:伪造.md_9]')]])
