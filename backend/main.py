@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from . import PROJECT_ROOT  # noqa: F401  —— 导入即完成 sys.path 与 .env 初始化
-from .routers import agent, analysis, charts, data, rag, river, stations, system, trace, projects, maps, investigations, video, media, vision, source_candidates
+from .routers import agent, analysis, charts, data, rag, river, stations, system, trace, projects, maps, investigations, video, media, vision, source_candidates, source_comparison
 from .session import STORE
 from .routers import side, analysis_cards
 
@@ -98,6 +98,7 @@ app.include_router(analysis_cards.router, prefix="/api")
 app.include_router(stations.router, prefix="/api")
 app.include_router(trace.router, prefix="/api")
 app.include_router(source_candidates.router, prefix="/api")
+app.include_router(source_comparison.router, prefix="/api")
 app.include_router(rag.router, prefix="/api")
 app.include_router(river.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
