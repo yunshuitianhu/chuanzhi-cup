@@ -450,7 +450,7 @@ async function submit(text,auto) {
     </form>
   </Panel>
   <Panel v-if="!compact" class="followup-workspace" title="排查与复测" subtitle="保存候选假设、核对依据和人工复测记录">
-    <details ref="investigationDetails" class="investigation-details" @toggle="openInvestigation"><summary>查看或新建排查任务</summary><InvestigationBoard v-if="investigationVisited" /></details>
+    <details id="task-entry" ref="investigationDetails" class="investigation-details" @toggle="openInvestigation"><summary>查看或新建排查任务</summary><InvestigationBoard v-if="investigationVisited" /></details>
   </Panel>
 </template>
 <style scoped>

@@ -11,6 +11,7 @@ import { routes } from './router'
 import StatusBadge from './components/StatusBadge.vue'
 import AppIcon from './components/AppIcon.vue'
 import DataPanel from './components/DataPanel.vue'
+import JobGuide from './components/JobGuide.vue'
 import ProjectPanel from './components/ProjectPanel.vue'
 import TextSelectionMenu from './components/TextSelectionMenu.vue'
 import SideQuestions from './components/SideQuestions.vue'
@@ -20,6 +21,7 @@ import TargetCursor from './components/TargetCursor.vue'
 import WorkspaceBackground from './components/WorkspaceBackground.vue'
 import { createRouteLoadRecovery } from './utils/routeFailures.js'
 import { keyRows, keyTag } from './utils/keyState.js'
+import { simpleStepFor } from './utils/jobGuide.js'
 import { mountRubberNavigation } from './utils/rubberNavigation.js'
 
 const store = useSessionStore()
@@ -51,6 +53,39 @@ onMounted(()=>{rightMedia=matchMedia('(max-width:1279px)');rightNarrow.value=rig
 onBeforeUnmount(()=>{if(rightMedia)rightMedia.onchange=null})
 watch(()=>store.textQuestions.open,open=>{if(open)mobileOpen.value=false})
 let media, previousOverflow = ''
+
+async function gotoSimpleStep(index) {
+  if (route.name !== 'simple') {
+    await router.push('/simple')
+    await nextTick()
+  }
+  document.getElementById(index === 0 ? 'simple-data' : `simple-step-${index}`)?.click()
+}
+
+async function followGuide(target) {
+  if (isSimple.value) {
+    const step = simpleStepFor(target)
+    if (step !== null) { await gotoSimpleStep(step); return }
+    await router.push(target)
+    return
+  }
+  if (target === 'data') {
+    if (!sidebarVisible.value) toggleSidebar()
+    await nextTick()
+    const samples = document.getElementById('data-samples')
+    samples?.scrollIntoView({block:'center'})
+    samples?.querySelector('button:not(:disabled)')?.focus({preventScroll:true})
+    return
+  }
+  if (target === 'tasks') {
+    await router.push('/chat#task-entry')
+    await nextTick()
+    const entry = document.getElementById('task-entry')
+    if (entry) { entry.open = true; entry.querySelector('summary')?.focus(); entry.scrollIntoView({block:'center'}) }
+    return
+  }
+  await router.push(target)
+}
 
 function toggleSidebar() {
   if(store.textQuestions.open){store.textQuestions.open=false;if(narrow.value)mobileOpen.value=true;else desktopCollapsed.value=false;return}
@@ -145,7 +180,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 
     <!-- ─────────── 主区 ─────────── -->
     <main class="main" :inert="(narrow && mobileOpen)||quoteModal">
-      <header v-if="isSimple" class="simple-header"><RouterLink to="/">水质监测与污染溯源助手</RouterLink><span>{{store.projectState.current?.name || '临时会话'}} · {{store.status.rows || 0}} 条记录</span><nav aria-label="浏览模式"><strong>简易版</strong><RouterLink to="/chat">专业版</RouterLink><a href="#simple-help">帮助</a></nav></header>
+      <header v-if="isSimple" class="simple-header"><RouterLink to="/">水质监测与污染溯源助手</RouterLink><span>{{store.projectState.current?.name || '临时会话'}} · {{store.status.rows || 0}} 条记录</span><nav aria-label="浏览模式"><strong>简易版</strong><RouterLink to="/chat">专业版</RouterLink><a href="#simple-help">帮助</a><JobGuide @go="followGuide" /></nav></header>
       <nav v-show="!isSimple" class="tabs" aria-label="主要导航">
         <button ref="sidebarToggle" class="sidebar-toggle" :aria-expanded="sidebarVisible" aria-controls="project-sidebar" :aria-label="sidebarVisible ? '收起项目侧栏' : '展开项目侧栏'" :title="sidebarVisible ? '收起项目侧栏' : '展开项目侧栏'" @click="toggleSidebar"><AppIcon name="panel" /><span class="toggle-label">项目与数据</span></button>
         <div ref="navigationTrack" class="tab-links rubber-segment">
@@ -166,6 +201,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
         </div>
 
         <RouterLink to="/simple" class="tab">简易版</RouterLink>
+        <JobGuide v-if="!isSimple" @go="followGuide" />
         <SideQuestions />
         <div class="tabs-right">
           <template v-if="store.status.has_data">
@@ -217,7 +253,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 </template>
 
 <style scoped>
-.simple-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:20px 5%;border-bottom:1px solid var(--c-border);background:#122330e8}.simple-header a{color:var(--c-accent);text-decoration:none}.simple-header nav{display:flex;gap:18px}.simple-header>span{font-size:var(--font-small);color:var(--c-sub)}
+.simple-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:20px 5%;border-bottom:1px solid var(--c-border);background:#122330e8}.simple-header a{color:var(--c-accent);text-decoration:none}.simple-header nav{display:flex;align-items:center;gap:18px}.simple-header>span{font-size:var(--font-small);color:var(--c-sub)}
 .route-notice{border:1px solid var(--c-warning,#c99f54);background:var(--c-surface);border-radius:8px;padding:16px;margin-bottom:18px;overflow-wrap:anywhere}
 .route-notice p{font-size: var(--font-body);line-height:1.7;margin:8px 0;color:var(--c-sub)}
 .route-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
