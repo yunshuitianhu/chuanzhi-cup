@@ -1,8 +1,11 @@
 """阶段A：离线候选清单与缺参引导的行为回归（无网络、无模型计算、无写入）。"""
 from copy import deepcopy
+import hashlib
 import json
 import math
 import os
+import threading
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -160,6 +163,7 @@ class SourceCandidatesStageATests(unittest.TestCase):
         self.assertIn('仿真', data['synthetic_notice'])
         self.assertEqual(data['scope']['warning']['sample_id'], warning_id)
         self.assertEqual(len(data['scope']['data_version']), 64)
+        self.assertEqual(data['scope']['candidate_input_digest'], hashlib.sha256(b'').hexdigest())
         self.assertEqual(data['warning']['sample_id'], warning_id)
         self.assertIs(data['warning']['is_warning'], True)
         self.assertIsNotNone(data['warning']['time'])
@@ -234,11 +238,26 @@ class SourceCandidatesStageATests(unittest.TestCase):
         self.assertIn('time_origin', codes)
         self.assertNotIn('reference_line', codes)
         self.assertFalse(data['reference']['direction_confirmed'])
+        self.assertIn('尚未', data['reference']['direction_basis'])
+        whole = json.dumps(data, ensure_ascii=False)
+        for phrase in ('参考线桩号换算仅基于用户确认参考线', '参考线桩号换算仅为用户确认参考线换算',
+                       '方向依据用户确认', '按用户确认参考线投影', '用户确认的参考线上游→下游'):
+            self.assertNotIn(phrase, whole)
+        self.assertEqual(data['warning_position']['status'], 'geometry_only')
+        self.assertIsNone(data['warning_position']['chainage_m'])
         for candidate in data['candidates']:
             self.assertEqual(candidate['direction']['status'], 'unknown')
             self.assertIn('船行方向', candidate['direction']['basis'])
+            self.assertEqual(candidate['reference_line']['status'], 'geometry_only')
+            self.assertIsNone(candidate['reference_line']['chainage_m'])
+            self.assertIsNone(candidate['chainage_conversion']['value_m'])
+            self.assertIn('尚未由用户确认', candidate['chainage_conversion']['basis'])
+            serialized = json.dumps(candidate, ensure_ascii=False)
+            self.assertNotIn('方向依据用户确认', serialized)
+            self.assertNotIn('按用户确认参考线投影', serialized)
             self.assertIn('未声明时区', ' '.join(candidate['time_reachability']['reasons']))
-            self.assertIn('流向或预警点投影待核实', candidate['unknowns'])
+            self.assertIn('流向待用户确认', candidate['unknowns'])
+            self.assertIn('参考线方向未确认', ' '.join(candidate['unknowns']))
 
     def test_near_branch_points_pending_far_point_excluded_and_source_fields_preserved(self):
         build_linear_session(self.session)
@@ -343,14 +362,19 @@ class SourceCandidatesStageATests(unittest.TestCase):
         self.assertNotIn('30.123457', raw_text)
         self.assertNotIn('https://example.invalid/a', raw_text)
         self.assertNotIn('https://example.invalid/b', raw_text)
+        self.assertNotIn('受控测试位置C', raw_text)
         self.assertTrue(all(c['source_kind'] == 'synthetic_test_position' for c in data['candidates']))
-        self.assertTrue(any(c['name'] == '受控测试位置C' for c in data['candidates']))
+        self.assertTrue(any(c['name'].startswith('用户提供的仿真测试位置 #') for c in data['candidates']))
         self.assertEqual(len(data['leads']), 2)
         for lead in data['leads']:
             self.assertEqual(lead['status'], 'excluded_synthetic')
             self.assertEqual(lead['source_kind'], 'excluded_user_lead')
             self.assertIsNone(lead['coordinates'])
             self.assertIs(lead['used_as_candidate'], False)
+            self.assertIs(lead['fields_redacted'], True)
+            self.assertEqual(lead['excluded_input_count'], 1)
+            self.assertNotIn('input_type', lead)
+            self.assertNotIn('source', lead)
             self.assertIn('用户', lead['reason'])
 
     def test_selected_warning_identity_and_request_scope_are_verified(self):
@@ -416,6 +440,158 @@ class SourceCandidatesStageATests(unittest.TestCase):
                 self.assertTrue(all(c['source_kind'] == 'synthetic_test_position' for c in data['candidates']))
                 self.assertFalse(data['reference']['sample_time_declared'])
 
+    def test_synthetic_free_text_markers_are_not_echoed_from_any_column(self):
+        load_sample_into(self.session, 'S04')
+        self.session.river_ui['alignment'] = confirmed_alignment('S04')
+        warning_id = self.warning_ids()[0]
+        markers = {
+            '名称': 'MARK_NAME_7f1a', '类型': 'MARK_TYPE_7f1a企业',
+            '坐标系': 'MARK_CRS_7f1a', '主要污染物': 'MARK_POLLUTANT_7f1a',
+            '数据来源': 'MARK_SOURCE_7f1a', '数据日期': 'MARK_DATE_7f1a',
+            '来源链接': 'https://example.invalid/MARK_LINK_7f1a',
+            '人工确认': 'MARK_CONFIRM_7f1a', '说明': 'MARK_NOTE_7f1a',
+        }
+        markers2 = {key: value.replace('7f1a', '8b2c') for key, value in markers.items()}
+        markers3 = {key: value.replace('7f1a', '9c3d') for key, value in markers.items()}
+        header = '名称,类型,纬度,经度,坐标系,主要污染物,数据来源,数据日期,来源链接,人工确认,说明'
+        def row_text(data, lat, lon):
+            return ','.join([data['名称'], data['类型'], f'{lat}', f'{lon}', data['坐标系'],
+                             data['主要污染物'], data['数据来源'], data['数据日期'],
+                             data['来源链接'], data['人工确认'], data['说明']])
+        csv_text = '\n'.join([
+            header,
+            row_text(markers, 30.111111, 104.111111),
+            row_text(markers2, 30.222222, 104.222222),
+            row_text({**markers3, '类型': 'MARK_TYPE3_9c3d仿真测试位置'}, 30.333333, 104.333333),
+        ])
+        response = self.preview(warning_id, candidates_csv=csv_text)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        raw_text = json.dumps(data, ensure_ascii=False)
+        all_markers = [value for mapping in (markers, markers2, markers3) for value in mapping.values()]
+        for marker in all_markers:
+            self.assertNotIn(marker, raw_text)
+        for token in ('30.111111', '104.111111', '30.222222', '104.222222'):
+            self.assertNotIn(token, raw_text)
+        self.assertEqual(len(data['leads']), 2)
+        for lead in data['leads']:
+            self.assertEqual(lead['name'], '用户提供的非仿真线索（仿真模式不采用）')
+            self.assertIs(lead['fields_redacted'], True)
+            self.assertIsNone(lead['coordinates'])
+            self.assertEqual(set(lead), {
+                'candidate_id', 'source_kind', 'name', 'status', 'reason',
+                'used_as_candidate', 'coordinates', 'fields_redacted', 'excluded_input_count'})
+        user_test = next(c for c in data['candidates']
+                         if c['candidate_id'].startswith('user-test-'))
+        self.assertEqual(user_test['name'], '用户提供的仿真测试位置 #3（自由文本字段已省略）')
+        self.assertEqual(user_test['original_fields'], {})
+        self.assertIsNone(user_test['source_link'])
+        self.assertIsNone(user_test['data_date'])
+        self.assertEqual(user_test['pollutants'], '')
+        self.assertEqual(user_test['coordinate_system'], '未声明')
+        self.assertIn('自由文本字段已脱敏省略', user_test['source'])
+
+    def test_candidate_input_digest_binds_csv_snapshot(self):
+        load_sample_into(self.session, 'S04')
+        self.session.river_ui['alignment'] = confirmed_alignment('S04')
+        warning_id = self.warning_ids()[0]
+        csv_a = '名称,类型,纬度,经度\n测试位置甲,仿真测试位置,30.648,104.07'
+        csv_b = '名称,类型,纬度,经度\n测试位置乙,仿真测试位置,30.648,104.071'
+        first = self.preview(warning_id, candidates_csv=csv_a).json()
+        second = self.preview(warning_id, candidates_csv=csv_b).json()
+        self.assertEqual(first['scope']['candidate_input_digest'],
+                         hashlib.sha256(csv_a.encode('utf-8')).hexdigest())
+        self.assertEqual(second['scope']['candidate_input_digest'],
+                         hashlib.sha256(csv_b.encode('utf-8')).hexdigest())
+        self.assertNotEqual(first['scope']['candidate_input_digest'],
+                            second['scope']['candidate_input_digest'])
+        self.assertEqual(self.preview(warning_id).json()['scope']['candidate_input_digest'],
+                         hashlib.sha256(b'').hexdigest())
+        good = self.preview(warning_id, candidates_csv=csv_a,
+            candidate_input_digest=hashlib.sha256(csv_a.encode('utf-8')).hexdigest())
+        self.assertEqual(good.status_code, 200, good.text)
+        bad = self.preview(warning_id, candidates_csv=csv_a,
+            candidate_input_digest=hashlib.sha256(csv_b.encode('utf-8')).hexdigest())
+        self.assertEqual(bad.status_code, 422)
+        self.assertIn('摘要与内容不一致', bad.json()['detail'])
+
+    def test_preview_uses_session_lock_and_rejects_concurrent_mutation_without_mixed_state(self):
+        load_sample_into(self.session, 'S04')
+        self.session.river_ui['alignment'] = confirmed_alignment('S04')
+        warning_id = self.warning_ids()[0]
+        # Hold the same operation_lock used by project/data/river write routes.
+        acquired = self.session.operation_lock.acquire(blocking=False)
+        self.assertTrue(acquired)
+        try:
+            busy = self.preview(warning_id)
+            self.assertEqual(busy.status_code, 409, busy.text)
+            self.assertEqual(busy.json()['detail'], '当前会话正在处理任务，请完成后再重试')
+            self.assertEqual(busy.headers.get('X-Session-Conflict'), 'busy')
+        finally:
+            self.session.operation_lock.release()
+        ok = self.preview(warning_id)
+        self.assertEqual(ok.status_code, 200, ok.text)
+        # Simulate a project switch/update under exclusive lock while previews are attempted.
+        before = (self.session.project_id or None, self.session.analysis_revision,
+                  self.session.results_revision)
+        started = threading.Event()
+        switched = {'done': False}
+        def writer():
+            with self.session.operation_lock:
+                started.set()
+                time.sleep(0.2)
+                self.session.project_id = 'project-switched'
+                self.session.analysis_revision += 1
+                self.session.results_revision += 1
+                self.session.df = self.session.df.copy(deep=True)
+            switched['done'] = True
+        thread = threading.Thread(target=writer)
+        thread.start()
+        self.assertTrue(started.wait(2))
+        statuses, details = [], []
+        while thread.is_alive():
+            response = self.preview(warning_id)
+            statuses.append(response.status_code)
+            self.assertNotEqual(response.status_code, 500, response.text)
+            if response.status_code == 409:
+                detail = response.json().get('detail')
+                details.append(detail)
+                self.assertIn(detail, ('当前会话正在处理任务，请完成后再重试',
+                                       '项目或数据版本已变化，请重新选择预警点。'))
+        thread.join(5)
+        self.assertTrue(switched['done'])
+        self.assertIn(409, statuses)
+        self.assertNotIn(500, statuses)
+        # Old scope is rejected after switch; new scope reads a consistent snapshot.
+        old_body = {'sample_id': warning_id, 'project_id': before[0],
+                    'analysis_revision': before[1], 'results_revision': before[2]}
+        old_scope = self.client.post('/api/trace/source-candidates', headers=self.headers, json=old_body)
+        self.assertEqual(old_scope.status_code, 409)
+        new_scope = self.preview(warning_id)
+        self.assertEqual(new_scope.status_code, 200, new_scope.text)
+        data = new_scope.json()
+        self.assertEqual(data['scope']['project_id'], 'project-switched')
+        self.assertEqual(data['scope']['analysis_revision'], before[1] + 1)
+        self.assertEqual(data['scope']['results_revision'], before[2] + 1)
+        self.assertEqual(data['scope']['warning']['sample_id'], warning_id)
+
+    def test_tidal_hydro_result_is_not_used_for_time_reachability_estimate(self):
+        build_linear_session(self.session)
+        self.session.river_state.hydro_result.params['tidal_amplitude_m'] = 0.3
+        csv_text = ('名称,类型,纬度,经度,坐标系,数据来源\n'
+                    '上游主槽点,用户标记,0.0,0.003,WGS84,现场标记\n')
+        response = self.preview(0, candidates_csv=csv_text)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertFalse(data['model']['steady_hydro'])
+        self.assertFalse(data['model']['time_reachability_supported'])
+        candidate = data['candidates'][0]
+        self.assertEqual(candidate['direction']['status'], 'upstream')
+        self.assertEqual(candidate['time_reachability']['status'], 'unknown')
+        self.assertIsNone(candidate['time_reachability']['minimum_travel_min'])
+        self.assertIn('潮汐', candidate['time_reachability']['basis'])
+        self.assertIn('非恒定/潮汐水动力不用于时间可达性估算', candidate['unknowns'])
+
     def test_trace_map_marks_warning_samples_for_selection_snapshot(self):
         load_sample_into(self.session, 'S04')
         response = self.client.get('/api/charts/trace-map', headers=self.headers)
@@ -425,6 +601,8 @@ class SourceCandidatesStageATests(unittest.TestCase):
         self.assertTrue(warnings)
         warning_ids = set(self.warning_ids())
         self.assertEqual({s['id'] for s in warnings}, warning_ids & {s['id'] for s in payload['samples']})
+        self.assertEqual({item['id'] for item in payload['warnings']}, warning_ids)
+        self.assertTrue(all(item['located'] for item in payload['warnings']))
         for sample in payload['samples']:
             self.assertIsInstance(sample.get('warning'), bool)
             if sample['warning']:
@@ -441,7 +619,22 @@ class SourceCandidatesStageATests(unittest.TestCase):
         self.assertEqual(preview['warning']['values']['ammonia_nitrogen'], chosen['values']['ammonia_nitrogen'])
         self.assertEqual(preview['warning']['values']['dissolved_oxygen'], chosen['values']['dissolved_oxygen'])
         self.assertTrue(preview['warning']['is_warning'])
-
+    def test_warning_summaries_include_unlocated_warning_without_fake_coordinates(self):
+        from backend.source_candidates import warning_summaries
+        df = pd.DataFrame({
+            'datetime': [pd.Timestamp('2026-01-01 09:00'), pd.Timestamp('2026-01-01 09:05')],
+            'latitude': [0.0, None], 'longitude': [0.0, None],
+        })
+        black = pd.DataFrame([
+            {'severity_label': '重度预警', 'severity': 'severe', 'black_score': 4.0,
+             'nemerow_raw': 4.0, 'cluster_id': -1},
+        ], index=[1])
+        summaries = warning_summaries(df, black)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]['id'], 1)
+        self.assertIsNone(summaries[0]['coord'])
+        self.assertIs(summaries[0]['located'], False)
+        self.assertEqual(summaries[0]['grade'], '重度预警')
 
 if __name__ == '__main__':
     unittest.main()

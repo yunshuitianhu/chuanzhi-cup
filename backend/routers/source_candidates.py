@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..deps import get_session
+from ..deps import exclusive_session, get_session
 from ..session import Session
 from ..source_candidates import CandidateRequest, build_candidate_preview
 
@@ -12,7 +12,9 @@ router = APIRouter(prefix='/trace', tags=['trace'])
 
 @router.post('/source-candidates')
 def source_candidates(payload: CandidateRequest, session: Session = Depends(get_session)):
-    try:
-        return build_candidate_preview(session, payload)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    # 只读一致快照：与项目切换/数据载入/河道更新共用 session.operation_lock；不写、不重试。
+    with exclusive_session(session):
+        try:
+            return build_candidate_preview(session, payload)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc

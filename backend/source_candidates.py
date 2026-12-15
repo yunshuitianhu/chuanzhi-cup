@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import csv
+import hashlib
 import io
 import json
 import math
@@ -42,6 +43,11 @@ class CandidateRequest(BaseModel):
     analysis_revision: int = Field(ge=0)
     results_revision: int = Field(ge=0)
     candidates_csv: str | None = Field(None, max_length=MAX_CSV_TEXT)
+    candidate_input_digest: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
+
+
+def _sha256_text(value):
+    return hashlib.sha256((value or '').encode('utf-8')).hexdigest()
 
 
 def _num(value):
@@ -137,6 +143,47 @@ def warning_rows_by_position(df, black):
     return out
 
 
+def warning_summaries(df, black):
+    """全部预警点的轻量列表（含无有效GPS点），供简单版预警选择入口使用。"""
+    rows = warning_rows_by_position(df, black)
+    if not rows:
+        return []
+    try:
+        located = coordinate_mask(df).to_numpy(dtype=bool)
+    except (TypeError, ValueError):
+        located = np.zeros(len(df), dtype=bool)
+    out = []
+    for pos in sorted(rows):
+        if pos < 0 or pos >= len(df):
+            continue
+        row = df.iloc[pos]
+        info = rows[pos]
+        lat = lon = None
+        if pos < len(located) and located[pos]:
+            lat, lon = _num(row.get('latitude')), _num(row.get('longitude'))
+            if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                lat = lon = None
+        when = row.get('datetime')
+        try:
+            when_text = None if when is None or pd.isna(when) else str(when)
+        except (TypeError, ValueError):
+            when_text = None
+        detail = {
+            'severity_label': _text(info.get('severity_label'), 40),
+            'black_score': _num(info.get('black_score')),
+            'nemerow_raw': _num(info.get('nemerow_raw')),
+            'cluster_id': int(info['cluster_id']) if pd.notna(info.get('cluster_id')) else None,
+        }
+        out.append({
+            'id': int(pos), 'time': when_text,
+            'coord': [lat, lon] if lat is not None else None,
+            'grade': detail['severity_label'], 'severity': _text(info.get('severity'), 40),
+            'located': lat is not None,
+            'warning_detail': detail,
+        })
+    return out
+
+
 def _warning_snapshot(session, sample_id):
     df = session.df
     black = session.black_spots
@@ -206,19 +253,24 @@ def _model_state(session):
     velocity = None
     velocity_source = None
     tidal = None
+    steady_hydro = False
     if present and getattr(state, 'config', None) is not None:
         length_m = _num(getattr(state.config, 'length_m', None))
     if present and has_hydro:
         params = getattr(state.hydro_result, 'params', {}) or {}
         tidal = _num(params.get('tidal_amplitude_m'))
-        try:
-            arr = np.asarray(state.hydro_result.velocity, dtype=float)
-            finite = arr[np.isfinite(arr) & (arr > 0)]
-            if finite.size:
-                velocity = float(finite.mean())
-                velocity_source = '已有模型水动力结果平均流速'
-        except (TypeError, ValueError):
-            velocity = None
+        steady_hydro = tidal is not None and abs(tidal) <= 1e-12
+        if steady_hydro:
+            try:
+                arr = np.asarray(state.hydro_result.velocity, dtype=float)
+                finite = arr[np.isfinite(arr) & (arr > 0)]
+                if finite.size:
+                    velocity = float(finite.mean())
+                    velocity_source = '已有恒定流水动力结果平均流速'
+            except (TypeError, ValueError):
+                velocity = None
+        else:
+            velocity_source = '非恒定/潮汐水动力结果不用于阶段A时间可达性估算'
     return {
         'present': present,
         'initialized': initialized,
@@ -226,6 +278,8 @@ def _model_state(session):
         'has_wq': has_wq,
         'length_m': length_m,
         'tidal_amplitude_m': tidal,
+        'steady_hydro': steady_hydro,
+        'time_reachability_supported': bool(initialized and has_hydro and steady_hydro and velocity),
         'mean_velocity_mps': velocity,
         'velocity_source': velocity_source,
     }
@@ -501,6 +555,21 @@ def _missing_actions(alignment, model, synthetic, time_state):
     return missing
 
 
+def _branch_reason(distance, alignment, source_kind):
+    if distance > STRICT_CORRIDOR_M:
+        reason = (
+            f'距参考线 {distance:.1f} m（在主容差 {alignment["max_distance_m"]:g} m 内，'
+            f'但偏离主槽严格阈值 {STRICT_CORRIDOR_M:g} m）；可能位于支流口、对岸或为定位偏差。'
+            '缺少河网/支流拓扑与入河连接核实，不能仅凭最近点投影认定同河段，同河段状态待核实。')
+    else:
+        reason = (
+            f'距参考线 {distance:.1f} m；虽位于主槽附近，仍缺少河网拓扑、支流口与入河连接核实，'
+            '不能仅凭投影确认同河段，同河段状态待核实。')
+    if source_kind == 'synthetic_test_position':
+        reason = ('仿真测试位置按参考线生成（非真实排口，不读取隐藏真值）；' + reason)
+    return reason
+
+
 def _screen_candidate(row, alignment, warning_position, model, synthetic, time_state):
     source_kind = row['source_kind']
     coordinate_system = row['coordinate_system']
@@ -576,114 +645,154 @@ def _screen_candidate(row, alignment, warning_position, model, synthetic, time_s
             distance = projected['distance_m']
             ambiguous = projected['ambiguous']
             chainage = projected['chainage_m']
-            geometry.update({
-                'status': 'projected', 'chainage_m': chainage,
-                'distance_to_reference_m': distance, 'ambiguous': ambiguous,
-                'basis': (f'按用户确认参考线投影：累计桩号约 {chainage:.1f} m，'
-                          f'距参考线 {distance:.1f} m（配准容限 {alignment["max_distance_m"]:g} m，'
-                          f'主槽严格阈值 {STRICT_CORRIDOR_M:g} m），位置歧义={ambiguous}。'),
-            })
-            chainage_conversion.update({
-                'value_m': chainage,
-                'basis': ('沿用户确认参考线累计距离换算；方向依据用户确认的上游→下游，'
-                          '未核实支流/入河连接，不作为真实排口桩号。'),
-            })
-            basis.append(geometry['basis'])
-            if ambiguous:
-                unknown = '参考线近邻存在多个可能桩号（歧义），同河段与方向待核实。'
-                same_reach['status'] = 'pending_verification'
-                same_reach['reasons'] = [unknown]
-                direction['reasons'] = [unknown]
-                time_reach['reasons'] = [unknown]
-                unknowns.append(unknown)
-                screen_status = 'pending_verification'
-            elif distance > alignment['max_distance_m']:
-                reason = (f'距参考线 {distance:.1f} m，超出已配置容限 {alignment["max_distance_m"]:g} m；'
-                          '不能仅凭最近点投影视为同一河段，已排除出候选对照范围。')
-                same_reach['status'] = 'excluded'
-                same_reach['reasons'] = [reason]
-                direction['reasons'] = ['离参考线过远，不判断上下游。']
-                time_reach['reasons'] = ['离参考线过远，不估算时间可达性。']
-                failures.append(reason)
-                unknowns.append('疑似支流、对岸或其他河段，需现场核实')
-                screen_status = 'excluded'
-                actions.append({'label': '核实位置或重新提供主槽内候选', 'route': None})
+            direction_ok = alignment['direction_confirmed']
+            if not direction_ok:
+                geometry.update({
+                    'status': 'geometry_only', 'chainage_m': None,
+                    'distance_to_reference_m': distance, 'ambiguous': ambiguous,
+                    'basis': (f'仅按已保存参考线计算几何距离 {distance:.1f} m'
+                              f'（配准容限 {alignment["max_distance_m"]:g} m，'
+                              f'主槽严格阈值 {STRICT_CORRIDOR_M:g} m）；'
+                              '参考线方向/来源尚未由用户确认，不生成可用于上下游比较的桩号。'),
+                })
+                chainage_conversion.update({
+                    'value_m': None,
+                    'basis': '参考线方向/来源尚未由用户确认，不输出方向桩号；仅保留到参考线的几何距离。',
+                })
+                basis.append(geometry['basis'])
+                if ambiguous:
+                    unknown = '参考线近邻存在多个可能几何投影位置（歧义），同河段与方向待核实。'
+                    same_reach['status'] = 'pending_verification'
+                    same_reach['reasons'] = [unknown]
+                    unknowns.append(unknown)
+                    screen_status = 'pending_verification'
+                elif distance > alignment['max_distance_m']:
+                    reason = (f'距参考线 {distance:.1f} m，超出已配置容限 {alignment["max_distance_m"]:g} m；'
+                              '不能仅凭最近点投影视为同一河段，已排除出候选对照范围。')
+                    same_reach['status'] = 'excluded'
+                    same_reach['reasons'] = [reason]
+                    failures.append(reason)
+                    unknowns.append('疑似支流、对岸或其他河段，需现场核实')
+                    screen_status = 'excluded'
+                    actions.append({'label': '核实位置或重新提供主槽内候选', 'route': None})
+                else:
+                    branch_reason = _branch_reason(distance, alignment, source_kind)
+                    same_reach['status'] = 'pending_verification'
+                    same_reach['reasons'] = [branch_reason]
+                    unknowns.append('同河段/支流口与入河连接待人工核实')
+                    screen_status = 'pending_verification'
+                    actions.append({'label': '现场核实是否为同一主槽及入河连接', 'route': None})
+                why = '参考线方向/来源尚未由用户确认，不根据已保存参考线、船行方向或自动预览推断上下游。'
+                direction.update({'status': 'unknown', 'basis': why, 'reasons': [why]})
+                time_reach.update({'status': 'unknown', 'basis': '流向未确认，不估算时间可达性。',
+                                   'reasons': ['流向未确认，不估算时间可达性。']})
+                unknowns.extend(['流向待用户确认', '时间可达性待核实'])
+                actions.append({'label': '去核对流向与参考线', 'route': '/river#river-alignment'})
+                unknowns.append('参考线方向未确认，未生成可用于上下游比较的桩号')
             else:
-                if distance > STRICT_CORRIDOR_M:
-                    branch_reason = (
-                        f'距参考线 {distance:.1f} m（在主容差 {alignment["max_distance_m"]:g} m 内，'
-                        f'但偏离主槽严格阈值 {STRICT_CORRIDOR_M:g} m）；可能位于支流口、对岸或为定位偏差。'
-                        '缺少河网/支流拓扑与入河连接核实，不能仅凭最近点投影认定同河段，同河段状态待核实。')
+                geometry.update({
+                    'status': 'projected', 'chainage_m': chainage,
+                    'distance_to_reference_m': distance, 'ambiguous': ambiguous,
+                    'basis': (f'按用户确认参考线投影：累计桩号约 {chainage:.1f} m，'
+                              f'距参考线 {distance:.1f} m（配准容限 {alignment["max_distance_m"]:g} m，'
+                              f'主槽严格阈值 {STRICT_CORRIDOR_M:g} m），位置歧义={ambiguous}。'),
+                })
+                chainage_conversion.update({
+                    'value_m': chainage,
+                    'basis': ('沿用户确认参考线累计距离换算；方向依据用户确认的上游→下游，'
+                              '未核实支流/入河连接，不作为真实排口桩号。'),
+                })
+                basis.append(geometry['basis'])
+                if ambiguous:
+                    unknown = '参考线近邻存在多个可能桩号（歧义），同河段与方向待核实。'
+                    same_reach['status'] = 'pending_verification'
+                    same_reach['reasons'] = [unknown]
+                    direction['reasons'] = [unknown]
+                    time_reach['reasons'] = [unknown]
+                    unknowns.append(unknown)
+                    screen_status = 'pending_verification'
+                elif distance > alignment['max_distance_m']:
+                    reason = (f'距参考线 {distance:.1f} m，超出已配置容限 {alignment["max_distance_m"]:g} m；'
+                              '不能仅凭最近点投影视为同一河段，已排除出候选对照范围。')
+                    same_reach['status'] = 'excluded'
+                    same_reach['reasons'] = [reason]
+                    direction['reasons'] = ['离参考线过远，不判断上下游。']
+                    time_reach['reasons'] = ['离参考线过远，不估算时间可达性。']
+                    failures.append(reason)
+                    unknowns.append('疑似支流、对岸或其他河段，需现场核实')
+                    screen_status = 'excluded'
+                    actions.append({'label': '核实位置或重新提供主槽内候选', 'route': None})
                 else:
-                    branch_reason = (
-                        f'距参考线 {distance:.1f} m；虽位于主槽附近，仍缺少河网拓扑、支流口与入河连接核实，'
-                        '不能仅凭投影确认同河段，同河段状态待核实。')
-                if source_kind == 'synthetic_test_position':
-                    branch_reason = ('仿真测试位置按参考线生成（非真实排口，不读取隐藏真值）；'
-                                     + branch_reason)
-                same_reach['status'] = 'pending_verification'
-                same_reach['reasons'] = [branch_reason]
-                unknowns.append('同河段/支流口与入河连接待人工核实')
-                # Direction relative to selected warning along the user-confirmed reference.
-                if (alignment['direction_confirmed']
-                        and warning_position.get('status') == 'projected'):
-                    delta = float(warning_position['chainage_m']) - chainage
-                    if delta > 1.0:
-                        direction.update({
-                            'status': 'upstream',
-                            'basis': (f'参考线桩号 {chainage:.1f} m 小于预警点约 '
-                                      f'{warning_position["chainage_m"]:.1f} m，位于上游（按用户确认的'
-                                      '上游→下游假设；船行方向不代表水流方向）。'),
-                        })
-                    elif delta < -1.0:
-                        direction.update({
-                            'status': 'downstream',
-                            'basis': (f'参考线桩号 {chainage:.1f} m 大于预警点约 '
-                                      f'{warning_position["chainage_m"]:.1f} m，位于下游（按用户确认的'
-                                      '上游→下游假设）。'),
-                            'reasons': ['位于预警点下游，通常不能直接解释上游预警；需结合时间与输移假设核实。'],
-                        })
-                        failures.append('位于预警点下游，需核实时间与输移假设')
+                    branch_reason = _branch_reason(distance, alignment, source_kind)
+                    same_reach['status'] = 'pending_verification'
+                    same_reach['reasons'] = [branch_reason]
+                    unknowns.append('同河段/支流口与入河连接待人工核实')
+                    # Direction relative to selected warning along the user-confirmed reference.
+                    if (alignment['direction_confirmed']
+                            and warning_position.get('status') == 'projected'):
+                        delta = float(warning_position['chainage_m']) - chainage
+                        if delta > 1.0:
+                            direction.update({
+                                'status': 'upstream',
+                                'basis': (f'参考线桩号 {chainage:.1f} m 小于预警点约 '
+                                          f'{warning_position["chainage_m"]:.1f} m，位于上游（按用户确认的'
+                                          '上游→下游假设；船行方向不代表水流方向）。'),
+                            })
+                        elif delta < -1.0:
+                            direction.update({
+                                'status': 'downstream',
+                                'basis': (f'参考线桩号 {chainage:.1f} m 大于预警点约 '
+                                          f'{warning_position["chainage_m"]:.1f} m，位于下游（按用户确认的'
+                                          '上游→下游假设）。'),
+                                'reasons': ['位于预警点下游，通常不能直接解释上游预警；需结合时间与输移假设核实。'],
+                            })
+                            failures.append('位于预警点下游，需核实时间与输移假设')
+                        else:
+                            direction.update({
+                                'status': 'same_location',
+                                'basis': '与预警点参考线桩号相近（差≤1 m），不推断上下游。',
+                            })
+                        unknowns.append('流向为用户确认假设，未独立现场核实')
                     else:
-                        direction.update({
-                            'status': 'same_location',
-                            'basis': '与预警点参考线桩号相近（差≤1 m），不推断上下游。',
+                        why = ('缺少已确认的上游→下游方向或时间原点，不根据船行方向/自动预览推断流向。'
+                               if not alignment['direction_confirmed']
+                               else '预警点无法可靠投影到已确认参考线，不能判断候选与预警点的上下游关系。')
+                        direction.update({'status': 'unknown', 'basis': why,
+                                          'reasons': [why]})
+                        unknowns.append('流向或预警点投影待核实')
+                        if not alignment['direction_confirmed']:
+                            actions.append({'label': '去核对流向与参考线', 'route': '/river#river-alignment'})
+                    # Time reachability from existing steady model state only (no new calculation).
+                    velocity = model['mean_velocity_mps']
+                    supported = bool(model.get('time_reachability_supported', velocity))
+                    if direction['status'] == 'upstream' and supported:
+                        delta = float(warning_position['chainage_m']) - chainage
+                        minutes = delta / velocity / 60.
+                        time_reach.update({
+                            'status': 'pending_verification', 'minimum_travel_min': minutes,
+                            'basis': (f'按已有模型平均流速 {velocity:.3g} m/s 与参考线距离差 '
+                                      f'{delta:.1f} m，最短输移约 {minutes:.1f} min；'
+                                      '候选排放开始/持续时间未提供，时间可达性待核实。'),
                         })
-                    unknowns.append('流向为用户确认假设，未独立现场核实')
-                else:
-                    why = ('缺少已确认的上游→下游方向或时间原点，不根据船行方向/自动预览推断流向。'
-                           if not alignment['direction_confirmed']
-                           else '预警点无法可靠投影到已确认参考线，不能判断候选与预警点的上下游关系。')
-                    direction.update({'status': 'unknown', 'basis': why,
-                                      'reasons': [why]})
-                    unknowns.append('流向或预警点投影待核实')
-                    if not alignment['direction_confirmed']:
-                        actions.append({'label': '去核对流向与参考线', 'route': '/river#river-alignment'})
-                # Time reachability from existing model state only (no new calculation).
-                velocity = model['mean_velocity_mps']
-                if direction['status'] == 'upstream' and velocity:
-                    delta = float(warning_position['chainage_m']) - chainage
-                    minutes = delta / velocity / 60.
-                    time_reach.update({
-                        'status': 'pending_verification', 'minimum_travel_min': minutes,
-                        'basis': (f'按已有模型平均流速 {velocity:.3g} m/s 与参考线距离差 '
-                                  f'{delta:.1f} m，最短输移约 {minutes:.1f} min；'
-                                  '候选排放开始/持续时间未提供，时间可达性待核实。'),
-                    })
-                    unknowns.append('候选排放时段未提供，时间可达性待核实')
-                elif direction['status'] == 'upstream':
-                    why = '缺少已运行的模型水动力/流速状态，不能估算合理输移时间。'
-                    time_reach.update({'status': 'unknown', 'basis': why, 'reasons': [why]})
-                    unknowns.append('模型流速/时间可达性待补')
-                else:
-                    time_reach.update({
-                        'status': 'unknown',
-                        'basis': '方向未确认或非上游，时间可达性不适用/待核实。',
-                    })
-                    unknowns.append('时间可达性待核实')
-                screen_status = 'pending_verification'
-                actions.append({'label': '现场核实是否为同一主槽及入河连接', 'route': None})
-            unknowns.append('参考线桩号换算仅为用户确认参考线换算，非真实排口桩号')
+                        unknowns.append('候选排放时段未提供，时间可达性待核实')
+                    elif direction['status'] == 'upstream':
+                        if model.get('has_hydro') and model.get('tidal_amplitude_m'):
+                            why = ('已有水动力为非恒定/潮汐结果（存在已知质量守恒缺陷），'
+                                   '不用于估算合理输移时间；时间可达性待核实。')
+                            unknowns.append('非恒定/潮汐水动力不用于时间可达性估算')
+                        else:
+                            why = '缺少已运行的恒定流水动力/流速状态，不能估算合理输移时间。'
+                            unknowns.append('模型流速/时间可达性待补')
+                        time_reach.update({'status': 'unknown', 'basis': why, 'reasons': [why]})
+                    else:
+                        time_reach.update({
+                            'status': 'unknown',
+                            'basis': '方向未确认或非上游，时间可达性不适用/待核实。',
+                        })
+                        unknowns.append('时间可达性待核实')
+                    screen_status = 'pending_verification'
+                    actions.append({'label': '现场核实是否为同一主槽及入河连接', 'route': None})
+                unknowns.append('参考线桩号换算仅为用户确认参考线换算，非真实排口桩号')
     if not time_state['declared']:
         unknowns.append('样例/文件时间未声明时区，不能自动当作已确认时间；时间可达性待核实')
         time_reach['reasons'] = list(dict.fromkeys(
@@ -755,42 +864,38 @@ def _user_candidate_rows(parsed, synthetic):
         has_coords = item['lat'] is not None and item['lon'] is not None
         if synthetic:
             if kind == 'synthetic_test_position' and has_coords:
+                # 仿真模式只保留明确标注测试位置的数值坐标，绝不回显任何用户自由文本。
+                safe_system = (item['coordinate_system']
+                               if item['coordinate_system'] in ('WGS84', 'GCJ-02', 'BD-09') else '未声明')
                 candidates.append({
                     'candidate_id': f'user-test-{index}',
-                    'name': item['name'],
+                    'name': f'用户提供的仿真测试位置 #{index}（自由文本字段已省略）',
                     'source_kind': 'synthetic_test_position',
                     'type_label': '仿真测试位置（用户提供，非真实排口）',
-                    'source': item['source'],
-                    'data_date': item['data_date'], 'source_link': item['source_link'],
-                    'pollutants': item['pollutants'],
-                    'coordinate_system': item['coordinate_system'],
+                    'source': '用户补充的仿真测试位置（仅保留数值坐标；名称、来源、污染物、日期、链接与说明等自由文本字段已脱敏省略）',
+                    'data_date': None, 'source_link': None,
+                    'pollutants': '',
+                    'coordinate_system': safe_system,
                     'original_coordinates': [item['lat'], item['lon']],
-                    'manual_confirmed': item['manual_confirmed'],
-                    'confirmation_label': item['confirmation_label'],
-                    'original_fields': item['original_fields'],
+                    'manual_confirmed': False,
+                    'confirmation_label': '用户标注为仿真测试位置，非真实排口核验',
+                    'original_fields': {},
                 })
             else:
-                # Synthetic sessions must not return real-looking names/coordinates as candidates
-                # or mix them into the response. Keep only a sanitized user-input marker.
+                # Synthetic sessions must not return any user-provided free text or real-looking
+                # coordinates. Only fixed labels and exclusion count are returned.
                 leads.append({
                     'candidate_id': f'lead-{index}',
                     'source_kind': 'excluded_user_lead',
                     'name': '用户提供的非仿真线索（仿真模式不采用）',
-                    'input_type': item['raw_type'],
-                    'source': item['source'],
-                    'data_date': item['data_date'],
-                    'source_link_present': bool(item['source_link']),
-                    'pollutants': item['pollutants'],
-                    'coordinate_system': item['coordinate_system'],
-                    'coordinates': None,
-                    'manual_confirmation': {
-                        'confirmed': False, 'status': 'user_supplied_unverified',
-                        'label': '用户提供，未核实；仿真模式不关联真实企业或排口',
-                    },
                     'status': 'excluded_synthetic',
-                    'reason': ('当前数据为仿真示例：不查询真实企业/排口，也不把用户提供的真实名称、'
-                               '坐标混入候选或响应；仅保留来源与日期供人工另行核对。'),
+                    'reason': ('当前数据为仿真示例：不查询真实企业/排口；用户提供的名称、坐标、'
+                               '类型、来源、污染物、日期、链接及说明等自由文本字段均不回显，'
+                               '仅保留脱敏排除计数。'),
                     'used_as_candidate': False,
+                    'coordinates': None,
+                    'fields_redacted': True,
+                    'excluded_input_count': 1,
                 })
             continue
         if kind in ('synthetic_test_position', 'user_marker', 'user_provided_outfall') and has_coords:
@@ -856,6 +961,10 @@ def build_candidate_preview(session, request):
     actual = (session.project_id or None, session.analysis_revision, session.results_revision)
     if expected != actual:
         raise HTTPException(409, '项目或数据版本已变化，请重新选择预警点。')
+    input_digest = _sha256_text(request.candidates_csv or '')
+    if (request.candidate_input_digest is not None
+            and request.candidate_input_digest != input_digest):
+        raise HTTPException(422, '补充候选CSV摘要与内容不一致，请刷新页面后重试。')
     warning = _warning_snapshot(session, request.sample_id)
     synthetic, identity, sample_meta = _is_synthetic(session)
     time_state = _sample_time_state(session)
@@ -877,7 +986,11 @@ def build_candidate_preview(session, request):
     warning_pos = _project_one(warning_coord, alignment)
     if warning_pos['status'] == 'projected':
         distance = warning_pos['distance_m']
-        if warning_pos['ambiguous']:
+        if not alignment['direction_confirmed']:
+            warning_pos = {'status': 'geometry_only', 'chainage_m': None, 'distance_m': distance,
+                           'ambiguous': warning_pos['ambiguous'],
+                           'reason': '参考线方向/来源尚未由用户确认，预警点不生成方向桩号；仅保留几何距离。'}
+        elif warning_pos['ambiguous']:
             warning_pos = {'status': 'unavailable', 'chainage_m': None, 'distance_m': distance,
                            'ambiguous': True,
                            'reason': '预警点在参考线附近存在多个可能桩号（歧义），不能判断上下游。'}
@@ -916,6 +1029,7 @@ def build_candidate_preview(session, request):
             'results_revision': session.results_revision,
             'data_version': data_version,
             'alignment_fingerprint': alignment['fingerprint'],
+            'candidate_input_digest': input_digest,
             'warning': {
                 'sample_id': warning['sample_id'],
                 'record_id': warning['record_id'],
@@ -935,8 +1049,11 @@ def build_candidate_preview(session, request):
             'configured': alignment['configured'],
             'confirmed': alignment['confirmed'],
             'direction_confirmed': alignment['direction_confirmed'],
-            'direction_basis': ('用户确认的参考线上游→下游方向及来源说明（假设，未独立核验）；'
-                                '船行方向与自动预览航段不作为水流方向'),
+            'direction_basis': (
+                '用户确认的参考线上游→下游方向及来源说明（假设，未独立核验）；'
+                '船行方向与自动预览航段不作为水流方向'
+                if alignment['direction_confirmed'] else
+                '参考线方向/来源尚未由用户确认；船行方向与自动预览航段不作为水流方向，不推断流向或桩号'),
             'source': 'river_ui.alignment' if alignment['configured'] else None,
             'reference_note': alignment['reference_note'],
             'model_origin': alignment['model_origin'],
@@ -960,8 +1077,12 @@ def build_candidate_preview(session, request):
         'leads': leads,
         'notices': [
             '本清单仅用于候选核对与补资料引导：未运行情景对照、未调用模型或外部查询、未保存项目。',
-            '参考线桩号换算仅基于用户确认参考线；不代表真实排口位置，不自动填入模型或真实桩号。',
-            '候选“待核实”不等于污染源；参考线方向为用户确认假设，支流/入河连接仍需现场核实。',
+            ('参考线桩号换算仅基于用户确认参考线；不代表真实排口位置，不自动填入模型或真实桩号。'
+             if alignment['direction_confirmed'] else
+             '参考线方向/来源尚未由用户确认：不输出方向桩号，不根据船行方向或自动预览推断上下游；仅保留几何距离与待核实原因。'),
+            ('候选“待核实”不等于污染源；参考线方向为用户确认假设，支流/入河连接仍需现场核实。'
+             if alignment['direction_confirmed'] else
+             '候选“待核实”不等于污染源；参考线与流向仍待补参，支流/入河连接仍需现场核实。'),
             '候选清单不给出责任认定或概率，最低误差也不能作为唯一来源依据。',
         ],
     }

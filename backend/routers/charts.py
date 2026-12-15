@@ -216,8 +216,9 @@ def trace_map(session: Session = Depends(get_session)) -> dict:
     center = [_clean(coords["latitude"].mean()), _clean(coords["longitude"].mean())]
     qc = quality_report(df, session.analysis_config)
     samples = map_samples(df, session.analysis_config, qc)
-    from ..source_candidates import warning_rows_by_position
+    from ..source_candidates import warning_rows_by_position, warning_summaries
     warnings_by_pos = warning_rows_by_position(df, session.black_spots)
+    warnings = warning_summaries(df, session.black_spots)
     for sample in samples:
         warning = warnings_by_pos.get(sample['id'])
         sample['warning'] = warning is not None
@@ -229,7 +230,7 @@ def trace_map(session: Session = Depends(get_session)) -> dict:
                 'cluster_id': int(warning['cluster_id']) if pd.notna(warning.get('cluster_id')) else None,
             }
     return {"center": center, "track": track, "clusters": clusters,
-            "top5": top5, "heat": heat, "samples": samples,
+            "top5": top5, "heat": heat, "samples": samples, "warnings": warnings,
             'data_quality': qc.summary,
             "heat_metric": "原始综合污染指数；邻域加权平均，颜色表示严重程度，不表示采样密度",
             'coordinate_note': '轨迹、热力、聚类与Top5仅使用原始有效GPS；无GPS预警点保留在点级记录和报告中，不参与地图定位。',
