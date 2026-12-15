@@ -95,6 +95,22 @@ class CitationSafetyTests(unittest.TestCase):
         # A wrong number with a real ID still passes this narrowly scoped check.
         self.assertTrue(validate_citations('DO为99[证据ID:Q07_受控.md_0]', citation_catalog([case()])))
 
+    def test_direct_quote_compares_same_indicator_and_preserves_zero(self):
+        catalog = {'a': 'DO为0 mg/L，氨氮为1.20 mg/L。溶解氧为3 mg/L'}
+        for claim in ('溶解氧：0.00毫克/升', 'NH₃-N=1.2 mg/L', 'DO 3mg/L'):
+            self.assertEqual(validate_citations(claim + '[证据ID:a]', catalog), {'a'})
+        for claim in ('DO为1.2 mg/L', '氨氮浓度是0mg/L', 'NH3-N 12 mg/L。'):
+            with self.assertRaisesRegex(ValueError, '同指标'):
+                validate_citations(claim + '[证据ID：a]', catalog)
+
+    def test_no_cross_source_or_implicit_unit_conversion(self):
+        catalog = {'a': 'DO为0 mg/L', 'b': 'DO为2 mg/L'}
+        with self.assertRaisesRegex(ValueError, '溶解氧'):
+            validate_citations('DO为2mg/L[证据ID:a]，另见[证据ID:b]', catalog)
+        for claim in ('DO为2μg/L[证据ID:a]', '氨氮为2 mg/L[证据ID:a]',
+                      'DO为2mg/L[证据ID:a][证据ID:b]'):
+            self.assertTrue(validate_citations(claim, catalog))
+
     def test_no_reference_is_allowed_when_explicitly_insufficient(self):
         self.assertEqual(validate_citations('未取得同期数据，不能判断，请复测。', {}), set())
 

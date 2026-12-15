@@ -99,6 +99,14 @@ class LoopCompletionComponentTests(unittest.TestCase):
         self.assertFalse(any(m['role']=='assistant' for m in self.session.messages))
         self.assertFalse(any('event: done' in f for f in frames))
 
+    def test_wrong_concentration_with_valid_id_cannot_commit(self):
+        frames = self.run_sequence([[chunk(name='search_treatment_cases')],
+            [chunk(text='2018年DO为99 mg/L[证据ID:Q07_受控.md_0]')]])
+        self.assertIn('event: error', frames[-1])
+        self.assertIn('溶解氧', frames[-1])
+        self.assertFalse(any(m['role']=='assistant' for m in self.session.messages))
+        self.assertFalse(any('event: done' in f for f in frames))
+
     def test_valid_current_citation_commits(self):
         frames = self.run_sequence([[chunk(name='search_treatment_cases')],
             [chunk(text='2018年DO为0[证据ID:Q07_受控.md_0]，同期未知。')]])
