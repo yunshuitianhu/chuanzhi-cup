@@ -1,5 +1,5 @@
 /** @typedef {import('../types/contracts').JsonObject} JsonObject */
-/** @typedef {{method?:string, body?:unknown, isForm?:boolean, binary?:boolean, signal?:AbortSignal}} RequestOptions */
+/** @typedef {{method?:string, body?:unknown, isForm?:boolean, binary?:boolean, signal?:AbortSignal, coordinate?:boolean}} RequestOptions */
 /**
  * 后端 API 客户端。
  *
@@ -123,14 +123,43 @@ export function errorMessage(error) {
   return String(error)
 }
 
-// 只读快照与播放器可能同时取得会话锁。仅对短暂占用有限重试；过期证据不重试。
+// 同一会话的只读快照、配准与播放器共用后端 operation_lock。来源回跳页会同时
+// 加载来源卡、配准与回放；对这类只读 GET 用前端读槽串行化（空闲时同步发起，
+// 不改变单请求时序），避免同页并发互相触发 409。对其他来源的短暂占用只对
+// 明确的临时忙错误做有界重试；真实过期、持续忙与其他错误原样抛出。
+let readActive = false
+/** @type {Array<() => void>} */
+const readWaiters = []
+/** @param {() => Promise<unknown>} task @returns {Promise<unknown>} */
+async function withReadSlot(task) {
+  if (readActive) {
+    /** @type {Promise<void>} */
+    const waiting = new Promise(resolve => readWaiters.push(resolve))
+    await waiting
+  } else readActive = true
+  try { return await task() } finally {
+    const next = readWaiters.shift()
+    if (next) next()
+    else readActive = false
+  }
+}
+/** @param {unknown} error @returns {boolean} */
+function isTemporarySessionBusy(error) {
+  return error instanceof ApiError && error.status === 409 && isRecord(error.payload)
+    && error.payload.detail === '当前会话正在处理任务，请完成后再重试'
+}
 /** @template [T=JsonObject] @param {string} path @param {RequestOptions} [options] @returns {Promise<T>} */
 async function consistentRead(path, options={}) {
   for(let attempt=0;;attempt++) {
     options.signal?.throwIfAborted()
-    try {return /** @type {T} */ (await request(path,options))} catch(error) {
-      if(!(error instanceof ApiError) || error.status!==409 || !isRecord(error.payload) || error.payload.detail!=='当前会话正在处理任务，请完成后再重试'
-        || attempt>=2 || options.signal?.aborted)throw error
+    try {
+      const read = async () => {
+        options.signal?.throwIfAborted()
+        return await request(path, options)
+      }
+      return /** @type {T} */ (await (options.coordinate ? withReadSlot(read) : read()))
+    } catch(error) {
+      if(!isTemporarySessionBusy(error) || attempt>=2 || options.signal?.aborted)throw error
       await new Promise(resolve=>setTimeout(resolve,attempt===0?150:450))
     }
   }
@@ -175,7 +204,7 @@ export const api = {
   /** @param {import('../types/contracts').QuestionContextRequest} body @returns {Promise<import('../types/contracts').QuestionContext>} */
   createQuestionContext: (body) => request('/agent/context',{method:'POST',body}),
   /** @param {string} id @returns {Promise<import('../types/contracts').QuestionContext>} */
-  questionContext: (id) => consistentRead('/agent/context/'+encodeURIComponent(id)),
+  questionContext: (id) => consistentRead('/agent/context/'+encodeURIComponent(id), {coordinate:true}),
   /** @param {string} id */
   reportEvidence: (id) => consistentRead(`/agent/evidence/${encodeURIComponent(id)}`),
   /** @param {string} id @param {string} fact @param {number} [offset] */
@@ -279,7 +308,7 @@ export const api = {
   /** @param {string} timezone @param {AbortSignal} [signal] */
   cruiseAudit: (timezone, signal) => request(`/river/alignment/audit?timezone=${encodeURIComponent(timezone)}`, {signal}),
   /** @param {AbortSignal} [signal] */
-  cruiseAlignment: (signal) => request('/river/alignment', {signal}),
+  cruiseAlignment: (signal) => consistentRead('/river/alignment', {signal, coordinate:true}),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
   cruiseReference: (params, signal) => request('/river/alignment/reference?'+new URLSearchParams(params), {signal}),
   /** @param {JsonObject} body @param {AbortSignal} [signal] */
@@ -302,9 +331,9 @@ export const api = {
   /** @param {number} timeH @param {'ammonia'|'cbod'|'do'} constituent */
   riverProfile: (timeH, constituent) => request(`/river/profile?time_h=${timeH}&constituent=${constituent}`),
   /** @param {'ammonia'|'cbod'|'do'} [constituent] @param {AbortSignal} [signal] */
-  riverPlayback: (constituent = 'ammonia', signal) => consistentRead(`/river/playback?constituent=${encodeURIComponent(constituent)}`, {signal}),
+  riverPlayback: (constituent = 'ammonia', signal) => consistentRead(`/river/playback?constituent=${encodeURIComponent(constituent)}`, {signal, coordinate:true}),
   /** @param {AbortSignal} [signal] */
-  playbackReference: (signal) => request('/river/playback/reference',{signal}),
+  playbackReference: (signal) => consistentRead('/river/playback/reference',{signal, coordinate:true}),
   /** @param {JsonObject} body @param {AbortSignal} [signal] */
   setPlaybackReference: (body,signal) => request('/river/playback/reference',{method:'POST',body,signal}),
 }

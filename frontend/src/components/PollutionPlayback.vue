@@ -48,7 +48,7 @@ async function load() {
 }
 onMounted(load)
 onBeforeUnmount(()=>{disposed=true;version++;controller?.abort();clock.stop()})
-watch([constituent,()=>props.revision,()=>store.status.analysis_revision],load)
+watch([constituent,()=>props.revision,()=>store.status.analysis_revision,()=>store.workspaceRevision],load)
 
 const option=computed(()=>{
   const d=result.value

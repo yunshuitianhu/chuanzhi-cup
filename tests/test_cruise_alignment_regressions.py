@@ -190,6 +190,17 @@ class AlignmentApiTests(unittest.TestCase):
         self.assertEqual(after['mapping']['confirmation'],'user_supplied_not_independently_verified')
         self.assertAlmostEqual(after['mapping']['positions'][2][1],900/6371000*180/np.pi,places=8)
 
+    def test_busy_session_returns_conflict_for_alignment_and_playback_reads(self):
+        self.s.operation_lock.acquire()
+        try:
+            alignment = self.client.get('/api/river/alignment', headers=self.headers)
+            playback = self.client.get('/api/river/playback', headers=self.headers)
+        finally:
+            self.s.operation_lock.release()
+        for response in (alignment, playback):
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.headers.get('X-Session-Conflict'), 'busy')
+
     def test_project_roundtrip_preserves_config_and_recomputes_comparison(self):
         from backend.project_codec import dump_project, load_project
         self.client.post('/api/river/alignment',headers=self.headers,json=self.config)

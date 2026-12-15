@@ -37,3 +37,66 @@ test('取消播放器读取后不再发起重试',async()=>{
   await assert.rejects(api.riverPlayback('ammonia',controller.signal))
   assert.equal(count,1)
 })
+test('配准与播放器航段读取遇到临时忙重试，过期与其他错误不重试',async()=>{
+  let count=0
+  globalThis.fetch=async()=>++count===1?busy():new Response('{"status":"not_configured"}',{status:200})
+  assert.equal((await api.cruiseAlignment()).status,'not_configured')
+  assert.equal(count,2)
+  count=0
+  globalThis.fetch=async()=>++count===1?busy():new Response('{"start":0,"end":1}',{status:200})
+  assert.equal((await api.playbackReference()).start,0)
+  assert.equal(count,2)
+  count=0
+  globalThis.fetch=async()=>{count++;return busy()}
+  await assert.rejects(api.cruiseAlignment(),/正在处理任务/)
+  assert.equal(count,3)
+  for(const [status,body] of [
+    [409,{detail:'情景对照已更新，请重新运行并选择当前结果。'}],
+    [409,{detail:'当前会话正在处理任务，请稍后重试'}],
+    [500,{detail:'服务器错误'}],
+  ]){
+    count=0
+    globalThis.fetch=async()=>{count++;return new Response(JSON.stringify(body),{status})}
+    await assert.rejects(api.cruiseAlignment())
+    assert.equal(count,1,JSON.stringify(body))
+  }
+})
+test('并发只读加载串行执行，不同时抢占会话锁',async()=>{
+  let active=0,maxActive=0
+  const order=[]
+  globalThis.fetch=async path=>{
+    active++;maxActive=Math.max(maxActive,active);order.push(String(path))
+    await new Promise(resolve=>setTimeout(resolve,20))
+    active--;return new Response('{}',{status:200})
+  }
+  await Promise.all([
+    api.questionContext('a'.repeat(32)),
+    api.cruiseAlignment(),
+    api.riverPlayback('ammonia'),
+    api.playbackReference(),
+  ])
+  assert.equal(maxActive,1)
+  assert.equal(order.length,4)
+})
+test('排队中的只读请求取消后不再发请求',async()=>{
+  const started=[]
+  let releaseFirst, firstStarted
+  const startedSignal=new Promise(resolve=>{firstStarted=resolve})
+  globalThis.fetch=async path=>{
+    started.push(String(path))
+    if(started.length===1){
+      firstStarted()
+      await new Promise(resolve=>{releaseFirst=resolve})
+    }
+    return new Response('{}',{status:200})
+  }
+  const first=api.cruiseAlignment()
+  await startedSignal
+  const controller=new AbortController()
+  const second=api.riverPlayback('ammonia',controller.signal)
+  controller.abort()
+  releaseFirst()
+  await first
+  await assert.rejects(second,error=>error && error.name==='AbortError')
+  assert.equal(started.filter(path=>path.includes('/river/playback')).length,0)
+})
