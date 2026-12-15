@@ -257,7 +257,9 @@ scenarios.append((
     "frontend/src/views/RiverView.vue",
     river_payloads,
     # 「局限说明」只在 params/init 的响应里，hydro/pollution 用「结果可信度」
-    (),
+    # 「scenario」是 ContextSourceFocus 的本地 kinds 枚举值（模板 attribute
+    # 被正则当作下标键），不是接口字段；对应来源卡由 /api/agent/context 提供。
+    ("scenario",),
 ))
 
 for title, component, payloads, ignore in scenarios:
