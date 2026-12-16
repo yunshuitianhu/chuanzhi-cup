@@ -247,8 +247,12 @@ class ProjectRepository:
 def prepare_snapshot(snapshot):
     """物化附件并生成脱离快照对象的会话字段；不修改任何会话。"""
     directory=Path(runtime_directory())
-    for filename,raw in snapshot.artifacts.items():
-        (directory/filename).write_bytes(raw)
+    try:
+        for filename,raw in snapshot.artifacts.items():
+            (directory/filename).write_bytes(raw)
+    except Exception:
+        _cleanup_runtime_directory(directory)
+        raise
     def relocate(value):
         if isinstance(value,str) and value.startswith('artifacts/'):
             filename=value[len('artifacts/'):]

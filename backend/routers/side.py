@@ -47,24 +47,36 @@ def _validation_cache_key(session, selection, current):
         selection_key = json.dumps(selection, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     except (TypeError, ValueError):
         selection_key = repr(selection)
-    previews = getattr(session, '_source_retest_previews', None)
-    preview_entries = tuple(sorted(
-        (str(key), id(value.get('result')) if isinstance(value, dict) else None)
-        for key, value in previews.items())) if isinstance(previews, dict) else ()
+    investigations = session.investigations if isinstance(session.investigations, dict) else {}
+    last_comparison = getattr(session, '_last_comparison', None)
+    comparison_token = None
+    if isinstance(last_comparison, tuple) and last_comparison:
+        comparison_token = (last_comparison[0],
+                            id(last_comparison[2]) if len(last_comparison) > 2 else None)
+    try:
+        alignment_key = json.dumps(
+            session.river_ui.get('alignment') if isinstance(session.river_ui, dict) else None,
+            sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=str)
+    except (TypeError, ValueError):
+        alignment_key = repr(getattr(session, 'river_ui', None))
     return (
         selection_key,
         current.get('project_id'), current.get('analysis_revision'),
         current.get('results_revision'), current.get('data_version'),
         id(getattr(session, '_last_source_candidates', None)),
         id(getattr(session, '_last_source_comparison', None)),
-        preview_entries,
+        comparison_token,
+        investigations.get('revision'),
+        alignment_key,
     )
 
 
 def _revalidated_review(session, selection, current):
     from ..source_review import validate_source_review
-    # task 快照可能被就地篡改而 selection 摘要不变，任务复核始终重算不走缓存。
-    if isinstance(selection, dict) and selection.get('task_id'):
+    # 阶段C（预览/任务）依赖排查板 revision、预览过期/确认状态与 _current_comparison，且任务快照可能
+    # 被就地篡改而 selection 摘要不变：始终重算不走缓存，避免展示与发送校验不一致。
+    if isinstance(selection, dict) and (
+            selection.get('task_id') or selection.get('preview_id') or selection.get('stage') == 'retest'):
         return validate_source_review(session, selection)
     cache = getattr(session, '_source_review_validation_cache', None)
     if not isinstance(cache, dict):

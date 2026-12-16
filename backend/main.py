@@ -59,9 +59,8 @@ def _needs_session(request: Request) -> bool:
     path = request.url.path
     if request.method == 'OPTIONS':
         return False
-    if path.startswith('/api/maps/') or path == '/openapi.json':
-        return False
-    if path == '/docs' or path.startswith('/docs/') or path == '/redoc' or path.startswith('/redoc/'):
+    # 非 /api 路径（文档、favicon、未知静态路径等）与公共底图都不创建会话。
+    if not path.startswith('/api/') or path.startswith('/api/maps/'):
         return False
     if path in STATELESS_ANY_PATHS:
         return False

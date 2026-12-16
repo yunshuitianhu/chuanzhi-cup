@@ -302,6 +302,8 @@ class SessionStore:
                 if session is not None:
                     evicted.append(session)
         if max_existing < 0 or len(self._sessions) > max_existing:
+            for old in evicted:
+                _cleanup_runtime(old)
             raise SessionCapacityError(
                 f'会话数量已达上限（{self.max_sessions} 个）；已保留当前未保存/活跃会话，'
                 '请关闭闲置标签页或稍后重试。')

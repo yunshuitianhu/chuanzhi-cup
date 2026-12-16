@@ -163,6 +163,54 @@ class SecondRoundSyntheticQuoteTests(unittest.TestCase):
         finally:
             fixture.tearDown()
 
+    def test_validation_cache_invalidates_on_board_revision_expiry_and_comparison_token(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_source_review_stage_d import SourceReviewStageDTests
+        fixture = SourceReviewStageDTests('test_d5_no_key_failure_cancel_preserve_offline_state_and_no_fabricated_answer')
+        fixture.setUp()
+        try:
+            # Stage B：旧对照令牌覆盖 _last_comparison 后，GET 线程必须变为未核验脱敏。
+            b = fixture.prepare_b(tolerance=100.)
+            card = fixture.create_review('comparison', comparison_id=b['comparison_id']).json()
+            thread = fixture.side_thread(card['id'])
+            shown = fixture.client.get('/api/side/threads', headers=fixture.headers).json()['threads'][0]
+            self.assertEqual(shown['id'], thread['id'])
+            self.assertEqual(shown['quote_text_source'], 'server_revalidated')
+            fixture.session._last_comparison = ('f' * 32, {'project_id': None}, {}, None, {})
+            stale = fixture.client.get('/api/side/threads', headers=fixture.headers).json()['threads'][0]
+            self.assertTrue(stale['quote_unverified'])
+            self.assertEqual(stale['quote_text_source'], 'unverified_historical')
+            self.assertEqual(stale['quote']['excerpt'], '')
+            # Stage C 预览：排查板 revision 变化后必须变为未核验脱敏（命中缓存失效）。
+            fixture._new_session()
+            b2 = fixture.prepare_b(tolerance=100.)
+            preview2 = fixture.retest_preview(b2['comparison_id'])
+            card2 = fixture.create_review('retest', preview_id=preview2['preview_id']).json()
+            fixture.side_thread(card2['id'])
+            ok2 = fixture.client.get('/api/side/threads', headers=fixture.headers).json()['threads'][0]
+            self.assertEqual(ok2['quote_text_source'], 'server_revalidated')
+            fixture.session.investigations['revision'] += 1
+            board_changed = fixture.client.get('/api/side/threads', headers=fixture.headers).json()['threads'][0]
+            self.assertTrue(board_changed['quote_unverified'])
+            self.assertEqual(board_changed['quote_text_source'], 'unverified_historical')
+            self.assertEqual(board_changed['quote']['excerpt'], '')
+            # Stage C 预览过期后也必须变为未核验脱敏（缓存不得绕过 expiry）。
+            fixture._new_session()
+            b3 = fixture.prepare_b(tolerance=100.)
+            preview3 = fixture.retest_preview(b3['comparison_id'])
+            card3 = fixture.create_review('retest', preview_id=preview3['preview_id']).json()
+            fixture.side_thread(card3['id'])
+            ok3 = fixture.client.get('/api/side/threads', headers=fixture.headers).json()['threads'][0]
+            self.assertEqual(ok3['quote_text_source'], 'server_revalidated')
+            fixture.session._source_retest_previews[preview3['preview_id']]['expires_at'] = 0
+            expired = fixture.client.get('/api/side/threads', headers=fixture.headers).json()['threads'][0]
+            self.assertTrue(expired['quote_unverified'])
+            self.assertEqual(expired['quote_text_source'], 'unverified_historical')
+            self.assertEqual(expired['quote']['excerpt'], '')
+        finally:
+            fixture.tearDown()
+
 
 if __name__ == '__main__':
     unittest.main()
