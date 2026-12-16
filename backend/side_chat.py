@@ -271,9 +271,7 @@ def explain(session, thread, question, request_id, run):
                 raise ValueError('解释超过长度限制，请缩小问题后重试')
             answer += text
             generated += text
-            # 阶段D只读复核先完整拼接再经服务端输出边界校验，不把未经校验的分片先显示或保存。
-            if not review_mode:
-                yield emit('delta', {'text': scrub(text)})
+            # 普通与只读复核模式都先完整拼接，引用/数值校验通过后才一次性显示并保存；失败/取消不泄露未验正文。
         if finish != 'stop' or not generated.strip():
             raise ValueError('回答未完整结束，请核对后重试')
         if review_mode:
@@ -287,6 +285,7 @@ def explain(session, thread, question, request_id, run):
             yield emit('delta', {'text': scrub(answer)})
         else:
             validate_citations(answer, selected.get('catalog', {}))
+            yield emit('delta', {'text': scrub(answer)})
         def commit():
             message = {'role': 'assistant', 'content': scrub(answer), 'run_id': run.id}
             if vision_info is not None:
@@ -296,27 +295,17 @@ def explain(session, thread, question, request_id, run):
         run.complete('succeeded', commit)
         yield emit('done', {'status': 'succeeded'})
     except AgentStopped:
-        if answer and not review_mode:
-            with _side_lock(session):
-                thread['messages'].append({'role': 'assistant', 'content': scrub(answer), 'incomplete': True, 'run_id': run.id,
-                    **({'vision': vision_info} if vision_info is not None else {})})
+        # 未通过完整引用/数值校验的正文不写入历史（侧边线程不保留未验部分回答）。
         run.end('cancelled')
         yield emit('done', {'status': 'cancelled'})
     except Exception as exc:
         error_message = scrub(model_error_message(exc)) + ' 引用和问题草稿仍保留。'
         with _side_lock(session):
-            if answer and not review_mode:
-                thread['messages'].append({'role': 'assistant', 'content': scrub(answer), 'incomplete': True, 'run_id': run.id,
-                    **({'vision': vision_info} if vision_info is not None else {})})
             thread['messages'].append({'role': 'error', 'content': error_message, 'run_id': run.id})
         run.end('failed')
         yield emit('error', {'message': error_message})
     finally:
         if run.ended is None:
-            with _side_lock(session):
-                if answer and not review_mode:
-                    thread['messages'].append({'role':'assistant','content':scrub(answer),'incomplete':True,'run_id':run.id,
-                        **({'vision': vision_info} if vision_info is not None else {})})
             run.end('cancelled')
         with _side_lock(session):
             thread['updated_at'] = datetime.now(timezone.utc).isoformat()

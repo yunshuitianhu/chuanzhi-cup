@@ -222,7 +222,12 @@ class TextQuestionTests(unittest.TestCase):
     def test_fake_citation_fails_without_changing_main_analysis(self):
         t=self.thread();res,_=self.ask(t,answer='伪引文[证据ID:不存在.md_2]')
         self.assertIn('event: error',res.text);self.assertEqual(self.s.analysis_status,'idle')
-        self.assertTrue(any(m.get('incomplete') for m in self.s.side_threads[0]['messages']))
+        # 第三轮加固：未通过引用/数值校验的正文不显示也不写入历史，只保留错误提示。
+        self.assertNotIn('伪引文',res.text)
+        self.assertNotIn('event: delta',res.text)
+        messages=self.s.side_threads[0]['messages']
+        self.assertTrue(any(m.get('role')=='error' for m in messages))
+        self.assertFalse(any(m.get('role')=='assistant' and '伪引文' in (m.get('content') or '') for m in messages))
 
     def test_save_restore_keeps_threads_but_old_quote_must_be_reselected(self):
         t=self.thread();self.ask(t)
@@ -271,7 +276,10 @@ class TextQuestionTests(unittest.TestCase):
                 self.assertFalse(self.s.operation_lock.acquire(blocking=False))
                 release.set();res=future.result(timeout=5)
         self.assertIn('"status": "cancelled"',res.text)
-        self.assertTrue(self.s.side_threads[0]['messages'][-1]['incomplete'])
+        # 第三轮加固：取消时未验部分正文不显示也不写入侧边历史。
+        self.assertNotIn('event: delta',res.text)
+        self.assertNotIn('受控部分文字',res.text)
+        self.assertFalse(any(m.get('role')=='assistant' for m in self.s.side_threads[0]['messages']))
         self.assertEqual(len(self.s.messages),1)
         self.assertTrue(self.s.operation_lock.acquire(blocking=False));self.s.operation_lock.release()
 

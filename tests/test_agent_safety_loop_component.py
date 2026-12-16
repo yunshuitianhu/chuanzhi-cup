@@ -226,6 +226,63 @@ class LoopCompletionComponentTests(unittest.TestCase):
         traces = self.session.messages[-1]['evidence']['tools']
         self.assertTrue(any(t['arguments'].get('via')=='generate_final_report' for t in traces))
 
+    def test_plain_answer_unverified_text_never_streamed_or_stored(self):
+        # 普通 AI 问答：未知引用/浓度不符/失败/取消时都不发出任何 delta 或未验正文，历史不写入。
+        for text, marker in [('结论[证据ID:伪造.md_9]', '结论'),
+                             ('2018年DO为99 mg/L[证据ID:Q07_受控.md_0]', '99'),
+                             ('先读一下资料再答[证据ID:伪造.md_7]', '先读一下资料')]:
+            self.setUp()
+            frames = self.run_sequence([[chunk(name='search_treatment_cases')], [chunk(text=text)]])
+            self.assertIn('event: error', frames[-1])
+            self.assertFalse(any(f.startswith('event: delta\n') for f in frames), frames)
+            # 消息/进度事件可含说明；任何 delta 正文都不能出现未验片段，错误也不回显正文
+            self.assertFalse(any(f.startswith('event: delta\n') for f in frames))
+            self.assertFalse(any(marker in f for f in frames if f.startswith('event: error\n')), marker)
+            self.assertFalse(any(marker in json.dumps(m, ensure_ascii=False) for m in self.session.messages))
+            self.assertFalse(any(m.get('role') == 'assistant' for m in self.session.messages))
+            self.assertEqual(self.session.full_messages, [])
+
+    def test_plain_answer_intermediate_tool_chunk_text_dropped_from_context(self):
+        frames = self.run_sequence([[chunk(text='未验中间正文', name='search_treatment_cases')],
+                                    [chunk(text='2018年DO为0[证据ID:Q07_受控.md_0]，同期未知。')]])
+        self.assertIn('"status": "succeeded"', frames[-1])
+        joined = ''.join(frames)
+        self.assertNotIn('未验中间正文', joined)
+        stored = json.dumps(self.session.full_messages, ensure_ascii=False)
+        self.assertNotIn('未验中间正文', stored)
+        # 成功历史里工具调用轮 content 为 null（不经中间正文进入后续模型上下文）
+        tool_turns = [m for m in self.session.full_messages if m.get('tool_calls')]
+        self.assertEqual(len(tool_turns), 1)
+        self.assertIsNone(tool_turns[0]['content'])
+        # 成功最终回答仍按引用校验通过后发出一次完整 delta 并写入完整上下文
+        deltas = [f for f in frames if f.startswith('event: delta\n')]
+        self.assertEqual(len(deltas), 1)
+        self.assertIn('2018年DO为0', deltas[0])
+        self.assertIn('evidence', self.session.messages[-1])
+
+    def test_plain_answer_cancel_mid_stream_leaks_no_delta(self):
+        from backend.agent.progress import AgentStopped
+        class StopStream:
+            def __iter__(self):
+                yield NS(choices=[NS(delta=NS(content='未验前半段', tool_calls=None), finish_reason=None)])
+                run.request_stop()
+                yield NS(choices=[NS(delta=NS(content='不应出现', tool_calls=None), finish_reason='stop')])
+        from backend.agent.progress import AgentRun as _AR
+        run = _AR(1, False)
+        class StopStream2:
+            def __iter__(self_inner):
+                yield NS(choices=[NS(delta=NS(content='未验前半段', tool_calls=None), finish_reason=None)])
+                run.request_stop()
+                yield NS(choices=[NS(delta=NS(content='不应出现', tool_calls=None), finish_reason='stop')])
+        with patch.object(self.loop,'resolve_api_key',return_value='mock-only'), patch.object(self.loop,'OpenAI') as factory:
+            factory.return_value.chat.completions.create.side_effect = [StopStream2()]
+            frames = list(self.loop.run_agent(self.session, '受控取消提问', run=run))
+            factory.return_value.close.assert_called_once()
+        self.assertFalse(any(f.startswith('event: delta\n') for f in frames))
+        self.assertNotIn('未验前半段', ''.join(frames))
+        self.assertIn('"status": "cancelled"', frames[-1])
+        self.assertFalse(any(m.get('role') == 'assistant' for m in self.session.messages))
+
     def test_model_exception_has_error_and_no_complete_answer(self):
         frames = self.run_sequence([TimeoutError('simulated timeout')])
         self.assertIn('event: error',frames[-1])

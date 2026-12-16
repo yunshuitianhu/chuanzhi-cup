@@ -424,8 +424,7 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
 
                 if delta.content:
                     content_parts.append(delta.content)
-                    if not source_review_context:
-                        yield emit("delta", {"text": delta.content})
+                    # 普通问答也不在引用/数值校验通过前流式发未验正文；校验通过后一次性发出。
 
                 for tc in (delta.tool_calls or []):
                     slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
@@ -452,9 +451,12 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
                     candidate_final = prediction_prefix + guarded
                     validate_citations(candidate_final, citation_sources)
                     final_text = candidate_final
-                    yield emit("delta", {"text": final_text})
                 else:
-                    final_text = prediction_prefix + content
+                    # 普通路径同样先脱敏+引用/数值核对，通过后才发出正文并写入上下文；失败/取消前不泄露未验正文。
+                    candidate_final = prediction_prefix + scrub(content)
+                    validate_citations(candidate_final, citation_sources)
+                    final_text = candidate_final
+                yield emit("delta", {"text": final_text})
                 msgs.append({"role": "assistant", "content": final_text})
                 break
 
@@ -463,7 +465,8 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
                 "role": "assistant",
                 # 阶段D只读来源复核：带工具调用的中间轮模型正文未经最终 guard，不保留也不进入
                 # msgs/full_messages/后续对话/项目导出；只保留允许的只读工具调用。
-                "content": None if source_review_context else (content or None),
+                # 普通问答的工具中间轮模型正文同样未经引用/数值最终核对：不进入 msgs/full_messages/成功对话。
+                "content": None,
                 "tool_calls": [
                     {
                         "id": c["id"] or f"call_{i}",
@@ -536,19 +539,18 @@ def _run_agent(session, user_text: str, auto: bool, run: AgentRun) -> Iterator[s
                 if chunk.choices and getattr(chunk.choices[0], 'finish_reason', None) is not None:
                     finish_reason = chunk.choices[0].finish_reason
                 if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                    if source_review_context:
-                        buffered += chunk.choices[0].delta.content
-                    else:
-                        final_text += chunk.choices[0].delta.content
-                        yield emit("delta", {"text": chunk.choices[0].delta.content})
+                    buffered += chunk.choices[0].delta.content
             if finish_reason != 'stop':
                 raise RuntimeError(f'收口回答未完整结束（{finish_reason or "缺少结束标记"}），请重试。')
             if source_review_context:
                 from ..source_review import guard_answer
                 reviewed = guard_answer(review_snapshot, buffered)
-                final_text = prediction_prefix + scrub(reviewed['answer'])
-                validate_citations(final_text, citation_sources)
-                yield emit("delta", {"text": final_text})
+                candidate_final = prediction_prefix + scrub(reviewed['answer'])
+            else:
+                candidate_final = prediction_prefix + scrub(buffered)
+            validate_citations(candidate_final, citation_sources)
+            final_text = candidate_final
+            yield emit("delta", {"text": final_text})
             msgs.append({'role': 'assistant', 'content': final_text})
 
         check()
