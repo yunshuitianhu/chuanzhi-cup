@@ -4,7 +4,7 @@
  *
  * 结构对应 app.py：侧边栏 = st.sidebar，标签导航 = st.tabs 的四个页签。
  */
-import { nextTick, onMounted, onBeforeUnmount, ref, shallowRef, computed, watch } from 'vue'
+import { nextTick, onMounted, onBeforeUnmount, ref, shallowRef, computed, watch, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from './stores/session'
 import { routes } from './router'
@@ -21,10 +21,16 @@ import TargetCursor from './components/TargetCursor.vue'
 import WorkspaceBackground from './components/WorkspaceBackground.vue'
 import { createRouteLoadRecovery } from './utils/routeFailures.js'
 import { keyRows, keyTag } from './utils/keyState.js'
+import { applyTextSize, readTextSize, textSizeLabel } from './utils/textSize.js'
 import { simpleStepFor } from './utils/jobGuide.js'
 import { mountRubberNavigation } from './utils/rubberNavigation.js'
 
 const store = useSessionStore()
+// 大字模式：在挂载前应用已保存偏好，避免首屏闪烁；切换立即生效并写入 localStorage。
+const textSize = ref(readTextSize())
+applyTextSize(textSize.value)
+function toggleTextSize() { textSize.value = applyTextSize(textSize.value === 'large' ? 'standard' : 'large') }
+provide('textSize', textSize)
 const route = useRoute()
 const router = useRouter()
 const routeNotice = shallowRef(null)
@@ -180,7 +186,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 
     <!-- ─────────── 主区 ─────────── -->
     <main class="main" :inert="(narrow && mobileOpen)||quoteModal">
-      <header v-if="isSimple" class="simple-header"><RouterLink to="/">水质监测与污染溯源助手</RouterLink><span>{{store.projectState.current?.name || '临时会话'}} · {{store.status.rows || 0}} 条记录</span><nav aria-label="浏览模式"><strong>简易版</strong><RouterLink to="/chat">专业版</RouterLink><a href="#simple-help">帮助</a><JobGuide @go="followGuide" /></nav></header>
+      <header v-if="isSimple" class="simple-header"><RouterLink to="/">水质监测与污染溯源助手</RouterLink><span>{{store.projectState.current?.name || '临时会话'}} · {{store.status.rows || 0}} 条记录</span><button type="button" class="simple-text-size" :aria-pressed="textSize === 'large'" @click="toggleTextSize">{{ textSize === 'large' ? '标准字号' : '大字模式' }}</button><nav aria-label="浏览模式"><strong>简易版</strong><RouterLink to="/chat">专业版</RouterLink><a href="#simple-help">帮助</a><JobGuide @go="followGuide" /></nav></header>
       <nav v-show="!isSimple" class="tabs" aria-label="主要导航">
         <button ref="sidebarToggle" class="sidebar-toggle" :aria-expanded="sidebarVisible" aria-controls="project-sidebar" :aria-label="sidebarVisible ? '收起项目侧栏' : '展开项目侧栏'" :title="sidebarVisible ? '收起项目侧栏' : '展开项目侧栏'" @click="toggleSidebar"><AppIcon name="panel" /><span class="toggle-label">项目与数据</span></button>
         <div ref="navigationTrack" class="tab-links rubber-segment">
@@ -200,6 +206,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
         </div>
         </div>
 
+        <button type="button" class="tab text-size-toggle" :aria-pressed="textSize === 'large'" :title="textSize === 'large' ? '切回标准字号' : '放大正文、表单与图表文字（投影用）'" @click="toggleTextSize"><span aria-hidden="true" class="text-size-glyph">{{ textSize === 'large' ? 'A⁻' : 'A⁺' }}</span><span>{{ textSizeLabel(textSize) }}</span></button>
         <RouterLink to="/simple" class="tab">简易版</RouterLink>
         <JobGuide v-if="!isSimple" @go="followGuide" />
         <SideQuestions />
@@ -289,7 +296,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 .class-btn:disabled{opacity:.5}
 .side-foot{margin-top:auto;padding-top:8px}
 .main{flex:1;min-width:0;display:flex;flex-direction:column}
-.tabs{display:flex;align-items:center;gap:10px;padding:10px 24px;min-height:66px;background:rgba(12,21,32,.92);border-bottom:1px solid var(--c-border-soft);position:sticky;top:0;z-index:20}
+.tabs{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:8px 24px;min-height:66px;background:rgba(12,21,32,.92);border-bottom:1px solid var(--c-border-soft);position:sticky;top:0;z-index:20}
 .tab-links{display:flex;align-items:center;position:relative;isolation:isolate;min-width:0;overflow-x:auto;gap:4px;scrollbar-width:none;padding:4px;border-radius:12px;background:#142b38b3;box-shadow:inset 0 0 0 1px #86c8da14}
 .rubber-thumb{position:absolute;left:4px;top:4px;height:calc(100% - 8px);background:#c2e5df;color:#12323b;pointer-events:none;opacity:0;z-index:1;will-change:clip-path}
 .rubber-copy{position:absolute;top:0;height:100%;display:flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font-size:var(--font-body);font-weight:600}
@@ -309,6 +316,12 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 .tab.active{color:var(--c-accent);background:var(--c-accent-soft);box-shadow:inset 0 -2px 0 var(--c-accent);font-weight:600}
 .tab-icon{width:17px;height:17px;flex-shrink:0}
 .tabs-right{margin-left:auto;display:flex;gap:12px;align-items:center}
+.text-size-toggle{border:1px solid var(--c-border);background:transparent;color:var(--c-sub);min-height:38px}
+.text-size-toggle[aria-pressed="true"]{background:#c2e5df;color:#12323b;border-color:#d4eee8;font-weight:600}
+.text-size-toggle:hover{color:var(--c-ink)}
+.tabs>.tab-links{flex:0 1 auto}
+.simple-text-size{border:1px solid var(--c-border);background:transparent;color:var(--c-sub);border-radius:8px;min-height:40px;padding:4px 12px;white-space:nowrap}
+.simple-text-size[aria-pressed="true"]{background:#c2e5df;color:#12323b;border-color:#d4eee8;font-weight:600}
 .pill{font-size: var(--font-label);color:var(--c-sub);white-space:nowrap;font-variant-numeric:tabular-nums}
 .pill.warn{color:var(--sev-mild)}.pill.muted{color:var(--c-muted)}
 .content{flex:1;padding:28px 30px;min-width:0;width:100%;max-width:1600px;margin:0 auto}
@@ -317,8 +330,11 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 .connection-panel button{padding:9px 16px;min-height:40px;color:#07222f;background:var(--c-accent);border:0;border-radius:var(--radius-sm)}
 .error-bar{background:#301f29;border:1px solid #794354;color:#ffbdc7;padding:12px 16px;border-radius:var(--radius-sm);margin-bottom:20px;font-size: var(--font-body)}
 @media(min-width:1280px){.has-side-questions .main{margin-right:400px}.has-side-questions .tabs-right{display:none}.has-side-questions .content{padding:24px}}
-@media(max-width:1450px){.tabs-right{display:none}.toggle-label{display:none}.tabs{gap:8px}.tab{padding:0 12px}}
+@media(max-width:1450px){.tabs-right{display:none}.toggle-label{display:none}.tab{padding:0 12px}}
+/* 1130px 以下（含 1366×768 @125%/大字、1092×614）：导航轨道独占一行换行排版，避免“工具/简易版”重叠；不再压小字号。 */
+@media(max-width:1130px){.tabs>.tab-links{order:3;flex:1 0 100%;justify-content:space-between}.tabs>.text-size-toggle{order:2}}
 @media(max-width:1023px){
+ .tabs>.tab-links{order:3;flex:1 0 100%;justify-content:space-evenly}.tabs>.text-size-toggle{order:2}
  .sidebar.drawer{position:fixed;inset:0 auto 0 0;z-index:1000;width:min(320px,calc(100vw - 24px));height:100dvh;overscroll-behavior:contain;padding:18px 20px}
  .drawer-close{align-self:flex-end}.tabs{padding:8px 12px;gap:8px;min-height:60px}.tab-links{flex:1;justify-content:space-evenly}
  .tab,.rubber-copy{font-size:var(--font-label)}.tab{padding:0 10px}.content{padding:22px 18px}.brand{padding-bottom:20px}

@@ -234,7 +234,7 @@ function render(fit = false) {
         className: '',
         html: `<div style="background:${p.color};color:#fff;width:24px;height:24px;`
             + `border-radius:50%;display:flex;align-items:center;justify-content:center;`
-            + `font-weight:700;font-size: 15px;border:2px solid #fff;`
+            + `font-weight:700;font-size: 16px;border:2px solid #fff;`
             + `box-shadow:0 0 8px rgba(0,0,0,.7)">${p.rank}</div>`,
         iconSize: [24, 24], iconAnchor: [12, 12],
       }),

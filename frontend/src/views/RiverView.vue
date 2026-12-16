@@ -394,7 +394,7 @@ const pollutionCompare = computed(() => {
     grid: { left: 6, right: 80, top: 20, bottom: 28, containLabel: true },
     tooltip: {
       backgroundColor: 'rgba(20,30,40,.95)', borderColor: '#2a3947',
-      textStyle: { color: '#e8eef5', fontSize: 16 },
+      textStyle: { color: '#e8eef5', fontSize: 18 },
     },
     xAxis: {
       type: 'value', splitNumber:3, axisLabel: { color: '#94a7b8' },
@@ -403,7 +403,7 @@ const pollutionCompare = computed(() => {
     yAxis: {
       type: 'category',
       data: [`相对标准限值 (${std['基准_mgL']} mg/L)`, `相对监测基线 (${base['基准_mgL']} mg/L)`],
-      axisLabel: { color: '#94a7b8', fontSize: 16, width:110, overflow:'break', lineHeight:19 },
+      axisLabel: { color: '#94a7b8', fontSize: 18, width:110, overflow:'break', lineHeight:19 },
       axisLine: { lineStyle: { color: '#2a3947' } },
     },
     series: [{
@@ -412,7 +412,7 @@ const pollutionCompare = computed(() => {
         { value: std['断面数'] ?? 0, itemStyle: { color: '#ff4d6d' } },
         { value: base['断面数'] ?? 0, itemStyle: { color: '#2ea3f2' } },
       ],
-      label: { show: true, position: 'right', color: '#e8eef5', fontSize: 16,
+      label: { show: true, position: 'right', color: '#e8eef5', fontSize: 18,
                formatter: '{c} 个水质节点' },
     }],
   }
@@ -717,11 +717,11 @@ const pollutionCompare = computed(() => {
 .model-step-arrow { position:absolute; top:50%; left:calc(100% + 7px); transform:translateY(-50%); color:var(--c-accent); font-size:18px; }
 .river-workspace { padding-top:20px; scroll-margin-top:84px; }
 .model-back { display:inline-flex; align-items:center; text-decoration:none; }
-.step-status { font-style:normal; margin-left:8px; padding:1px 6px; border:1px solid var(--c-border); border-radius:9px; font-size: var(--font-label); color:var(--c-sub); }
+.step-status { font-style:normal; margin-left:8px; padding:1px 6px; border:1px solid #54707f; border-radius:9px; font-size: var(--font-label); color:#cfe0ea; background:#0c1520; }
 .step-status[data-state="ready"] { color:var(--c-accent); border-color:#34566a; }
 .step-status[data-state="done"] { color:#73d5be; border-color:#2d635a; }
 .step-status[data-state="running"] { color:var(--sev-mild); border-color:#655539; }
-.step-status[data-state="blocked"] { color:var(--c-muted); }
+.step-status[data-state="blocked"] { color:#b5c9d6; border-color:#54707f; background:#0c1520; }
 .step-status[data-state="failed"] { color:#ffb3c1; border-color:#794354; }
 .param-note { margin:0 0 8px; color:var(--c-sub); font-size: var(--font-label); line-height:1.6; }
 .section-number { font-size: var(--font-label); letter-spacing:.05em; font-weight:500; color:var(--c-accent); }

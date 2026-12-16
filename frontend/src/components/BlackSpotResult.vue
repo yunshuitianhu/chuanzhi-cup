@@ -24,7 +24,7 @@ const distOption = computed(() => {
     grid: { left: 72, right: 40, top: 16, bottom: 24 },
     tooltip: {
       backgroundColor: 'rgba(20,30,40,.95)', borderColor: '#2a3947',
-      textStyle: { color: '#e8eef5' },
+      textStyle: { color: '#e8eef5', fontSize: 18 },
     },
     xAxis: {
       type: 'value',

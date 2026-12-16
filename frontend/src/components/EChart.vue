@@ -17,6 +17,7 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { frameScheduler } from '../utils/frameScheduler'
+import { chartFontSize, readTextSize, registerCharts, TEXT_SIZE_EVENT } from '../utils/textSize'
 
 echarts.use([
   BarChart, LineChart, ScatterChart, HeatmapChart,
@@ -35,22 +36,28 @@ const el = ref(null)
 const chart = shallowRef(null)   // shallowRef：ECharts 实例不需要深层响应式
 let ro = null
 let observer = null, frames = null, visible = false, dirty = true
+let textSize = readTextSize()
+function baseOption() { return { backgroundColor: 'transparent', textStyle: { fontSize: chartFontSize(textSize) } } }
+function onTextSizeChange() { textSize = readTextSize(); dirty = true; frames?.schedule() }
 
 function ensure() {
   if (!visible || chart.value || !el.value) return
   if (el.value.clientWidth === 0 || el.value.clientHeight === 0) return  // 尺寸未就绪
   chart.value = echarts.init(el.value, 'dark', { renderer: 'canvas' })
   chart.value.on('datazoom', event=>emit('rangeSelected',event))
-  chart.value.setOption({backgroundColor:'transparent',textStyle:{fontSize: 16},...props.option})
+  chart.value._textSize = chartFontSize(textSize)
+  registerCharts(chart.value)
+  chart.value.setOption({...baseOption(),...props.option})
   dirty = false
   if (props.loading) chart.value.showLoading('default', { text: '加载中', color:'#7cd4eb',textColor:'#adc0cd',maskColor:'rgba(12,21,32,.85)' })
 }
 
 onMounted(() => {
+  globalThis.addEventListener?.(TEXT_SIZE_EVENT, onTextSizeChange)
   frames = frameScheduler(() => {
     if (!visible) return
     ensure()
-    if (chart.value && dirty) { chart.value.setOption({backgroundColor:'transparent',textStyle:{fontSize: 16},...props.option}, true); dirty=false }
+    if (chart.value && dirty) { chart.value.setOption({...baseOption(),...props.option}, true); chart.value._textSize = chartFontSize(textSize); dirty=false }
     chart.value?.resize()
     if (props.loading) chart.value?.showLoading('default', { text:'处理中', color:'#7cd4eb',textColor:'#adc0cd',maskColor:'rgba(12,21,32,.85)' })
     else chart.value?.hideLoading()
@@ -70,6 +77,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  globalThis.removeEventListener?.(TEXT_SIZE_EVENT, onTextSizeChange)
   frames?.dispose(); observer?.disconnect()
   ro?.disconnect()
   ro = null

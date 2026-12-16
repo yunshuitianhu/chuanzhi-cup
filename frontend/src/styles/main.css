@@ -18,16 +18,20 @@
   --shadow-float:0 12px 36px #0004;
   --control-height:40px;
   --font-body:18px;
-  --font-content:19px;
-  --font-control:17px;
+  --font-content:20px;
+  --font-control:18px;
   --font-small:15px;
-  --font-label:16px;
+  --font-label:17px;
+  --font-key:18px;
   --sev-normal:#2E8B57;
   --sev-mild:#FFA500;
   --sev-moderate:#FF4500;
   --sev-severe:#DC143C;
   --sev-critical:#8B0000;
+  --font-chart:16px;
 }
+/* 大字模式：正文/表单/关键信息/辅助整体放大，正文仍不小于 18px；不改浏览器缩放。 */
+html[data-text-size="large"]{--font-body:21px;--font-content:23px;--font-control:20px;--font-small:17px;--font-label:19px;--font-key:21px;--font-chart:18px}
 *{box-sizing:border-box}
 body{margin:0;background:var(--c-bg);color:var(--c-ink);font-family:'Microsoft YaHei','PingFang SC',-apple-system,system-ui,sans-serif;font-size:var(--font-body);line-height:1.75;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font-family:inherit;font-size:var(--font-control)}
