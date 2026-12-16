@@ -181,7 +181,7 @@ export const api = {
   /** @param {import('../types/contracts').QualityConfig} body */
   updateQualityConfig: (body) => request('/analysis/quality-config', { method:'POST', body }),
   /** @returns {Promise<import('../types/contracts').ProjectState>} */
-  projects: () => consistentRead('/projects'),
+  projects: () => consistentRead('/projects', {coordinate:true}),
   /** @param {import('../types/contracts').CreateProjectRequest} payload @returns {Promise<import('../types/contracts').ProjectState>} */
   createProject: (payload) => request('/projects', { method:'POST', body:payload }),
   /** @param {import('../types/contracts').SaveProjectRequest} payload @returns {Promise<import('../types/contracts').ProjectState>} */
@@ -210,7 +210,7 @@ export const api = {
   /** @param {string} id @returns {Promise<import('../types/contracts').SideRun>} */
   stopSideRun: id => request('/side/runs/'+encodeURIComponent(id)+'/stop',{method:'POST'}),
   /** @returns {Promise<import('../types/contracts').ChatHistory>} */
-  chatHistory: () => consistentRead('/agent/history'),
+  chatHistory: () => consistentRead('/agent/history', {coordinate:true}),
   /** @param {import('../types/contracts').QuestionContextRequest} body @returns {Promise<import('../types/contracts').QuestionContext>} */
   createQuestionContext: (body) => request('/agent/context',{method:'POST',body}),
   /** @param {string} id @returns {Promise<import('../types/contracts').QuestionContext>} */
@@ -241,7 +241,7 @@ export const api = {
   setTargetClass: (val) => request('/config/target-class', { method: 'POST', body: { target_water_class: val } }),
 
   /** @returns {Promise<import('../types/contracts').DataStatus>} */
-  status: () => consistentRead('/data/status'),
+  status: () => consistentRead('/data/status', {coordinate:true}),
   /** @param {number} [limit] @returns {Promise<import('../types/contracts').Preview>} */
   preview: (limit = 50) => consistentRead(`/data/preview?limit=${limit}`),
   /** @param {File} file @returns {Promise<import('../types/contracts').MediaAsset>} */
@@ -273,7 +273,7 @@ export const api = {
 
   summary: () => consistentRead('/analysis/summary'),
   /** @returns {Promise<import('../types/contracts').AnalysisResults>} */
-  analysisResults: () => consistentRead('/analysis/results'),
+  analysisResults: () => consistentRead('/analysis/results', {coordinate:true}),
   /** @returns {Promise<import('../types/contracts').BlackSpots>} */
   blackSpots: () => request('/analysis/black-spots', { method: 'POST' }),
   /** @param {import('../types/contracts').CrossValidationRequest} [payload] */
@@ -292,10 +292,10 @@ export const api = {
 
   /** @param {AbortSignal} [signal] */
   timeSeries: (signal) => consistentRead('/charts/time-series',{signal}),
-  traceMap: () => consistentRead('/charts/trace-map'),
+  traceMap: () => consistentRead('/charts/trace-map', {coordinate:true}),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
   amapStaticMap: (params, signal) => requestBlob(`/maps/amap-static?${new URLSearchParams(params)}`, { binary:true, signal }),
-  crossValidationChart: () => consistentRead('/charts/cross-validation'),
+  crossValidationChart: () => consistentRead('/charts/cross-validation', {coordinate:true}),
 
   // ---- 国控站点 ----
   provinces: () => request('/stations/provinces'),
@@ -310,7 +310,7 @@ export const api = {
   reverseGeocode: (lat, lon) => request(`/trace/reverse-geocode?lat=${lat}&lon=${lon}`),
   /** 阶段A只读候选预览：不保存、不联网、不触发模型或AI。 */
   /** @param {import('../types/contracts').SourceCandidatesRequest} body @param {AbortSignal} [signal] @returns {Promise<import('../types/contracts').SourceCandidatesResponse>} */
-  sourceCandidates: (body, signal) => request('/trace/source-candidates', { method:'POST', body, signal }),
+  sourceCandidates: (body, signal) => consistentRead('/trace/source-candidates', { method:'POST', body, signal, coordinate:true }),
   /** 阶段B受控对照计算：排队等待前端协调读取、锁忙不自动重试、无聊天/外部请求。 */
   /** @param {import('../types/contracts').SourceComparisonRequest} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] @returns {Promise<import('../types/contracts').SourceComparisonResponse>} */
   sourceComparison: (body, signal, onWaiting) => coordinatedWrite(
@@ -331,11 +331,11 @@ export const api = {
 
   // ---- 河道模型 ----
   /** @param {string} timezone @param {AbortSignal} [signal] */
-  cruiseAudit: (timezone, signal) => consistentRead(`/river/alignment/audit?timezone=${encodeURIComponent(timezone)}`, {signal}),
+  cruiseAudit: (timezone, signal) => consistentRead(`/river/alignment/audit?timezone=${encodeURIComponent(timezone)}`, {signal, coordinate:true}),
   /** @param {AbortSignal} [signal] */
   cruiseAlignment: (signal) => consistentRead('/river/alignment', {signal, coordinate:true}),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
-  cruiseReference: (params, signal) => consistentRead('/river/alignment/reference?'+new URLSearchParams(params), {signal}),
+  cruiseReference: (params, signal) => consistentRead('/river/alignment/reference?'+new URLSearchParams(params), {signal, coordinate:true}),
   /** @param {JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
   setCruiseAlignment: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/river/alignment', {method:'POST',body,signal}), signal, onWaiting),
@@ -344,7 +344,7 @@ export const api = {
   /** @param {import('../types/contracts').JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
   compareScenarios: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/river/alignment/compare', {method:'POST',body,signal}), signal, onWaiting),
-  riverParams: () => consistentRead('/river/params'),
+  riverParams: () => consistentRead('/river/params', {coordinate:true}),
   /** @returns {Promise<Blob>} */
   riverDocument: () => requestBlob('/river/export/document', {}),
   /** @param {import('../types/contracts').RiverInitRequest} [payload] */
@@ -358,7 +358,7 @@ export const api = {
   /** @param {{scenario_id:string, downstream_chainages_m?:number[]}} body @param {AbortSignal} [signal] */
   riverInverse: (body, signal) => request('/river/inverse', { method: 'POST', body, signal }),
   /** @param {number} timeH @param {'ammonia'|'cbod'|'do'} constituent */
-  riverProfile: (timeH, constituent) => consistentRead(`/river/profile?time_h=${timeH}&constituent=${constituent}`),
+  riverProfile: (timeH, constituent) => consistentRead(`/river/profile?time_h=${timeH}&constituent=${constituent}`, {coordinate:true}),
   /** @param {'ammonia'|'cbod'|'do'} [constituent] @param {AbortSignal} [signal] */
   riverPlayback: (constituent = 'ammonia', signal) => consistentRead(`/river/playback?constituent=${encodeURIComponent(constituent)}`, {signal, coordinate:true}),
   /** @param {AbortSignal} [signal] */
