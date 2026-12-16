@@ -263,8 +263,11 @@ def explain(session, thread, question, request_id, run):
             answer = reviewed['answer']
             if not reviewed['allowed']:
                 answer = scrub(answer)
+            # 只读复核：输出边界与引用校验都通过后才允许任何可见 delta 或历史提交。
+            validate_citations(answer, selected.get('catalog', {}))
             yield emit('delta', {'text': scrub(answer)})
-        validate_citations(answer, selected.get('catalog', {}))
+        else:
+            validate_citations(answer, selected.get('catalog', {}))
         def commit():
             message = {'role': 'assistant', 'content': scrub(answer), 'run_id': run.id}
             if vision_info is not None:

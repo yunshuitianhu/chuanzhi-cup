@@ -45,10 +45,19 @@ SYSTEM_PROMPT = (
     '若快照已过期、版本不一致或摘要不匹配，服务端会在发送前拒绝；不得用旧快照解释当前。'
 )
 
+# 否定词只作为局部否定使用，排除地名/固定词中的字（如“无锡”“未来”“非常”“不同”）。
 NEGATION = re.compile(
-    r'(?:不|未|无|非|禁止|不得|不能|不应|不代表|不构成|不认定|不关联|未关联|并未|并非|不是|避免|'
-    r'不输出|不生成|不指定|不保证|不做|不进行|没有|无需|无须|不得把|不能把)'
+    r'(?:并非|不是|并未|未曾|没有|无法|无需|无须|无关|无涉|禁止|不得|不能|不应|避免|拒绝|否认|否定|'
+    r'严禁|切勿|切忌|'
+    r'未(?!来)|'
+    r'非(?:由|来自|指|该|此|企业|公司|工厂|排口|排污|真实|实际|具体|当地|责任)|'
+    r'无(?:关|涉|从|法|需|须|任何|真实|实际|具体|企业|公司|工厂|排口|排污|责任|证据|依据)|'
+    r'不(?!断|同|仅|但|论|管|妨|过|久|乏|失|时|然|只|止|光|料|菲|屑|屈|辞|赦|贷|错|少|愧|单|凡|俗|'
+    r'快|巧|幸|详|休|一|二|三|四|五|六|七|八|九|十|百|千|万|零|小|良|佳|妙|悦|安|稳|确定|排除|否认|否定|无))'
 )
+CLAUSE_BREAK = re.compile(r'[。；;！!？?，,\n：:]')
+CONTRAST_BREAK = re.compile(r'(?<!不)但是|可是|然而|不过|而是|反而|(?<!不)但|却')
+NEGATION_GAP = 14
 
 
 class SourceReviewSelection(BaseModel):
@@ -1187,10 +1196,31 @@ def validate_selection_shape(selection):
     return parsed
 
 
-def _positive_claim(text, pattern, neg_window=18):
+def _clause_prefix(text, position):
+    """取匹配点所在子句前缀；标点与转折连词后的否定不得跨句豁免。"""
+    start = 0
+    for match in CLAUSE_BREAK.finditer(text, 0, position):
+        start = match.end()
+    prefix = text[start:position]
+    contrast = None
+    for match in CONTRAST_BREAK.finditer(prefix):
+        contrast = match.end()
+    if contrast is not None:
+        prefix = prefix[contrast:]
+    return prefix
+
+
+def _negated(text, start, matched):
+    prefix = _clause_prefix(text, start)
+    if any(len(prefix) - match.end() <= NEGATION_GAP for match in NEGATION.finditer(prefix)):
+        return True
+    # 归属类模式可能把否定词包进整段匹配（如“污染并非来自某公司”）。
+    return bool(NEGATION.search(matched))
+
+
+def _positive_claim(text, pattern, neg_window=None):
     for match in re.finditer(pattern, text):
-        prefix = text[max(0, match.start() - neg_window):match.start()]
-        if NEGATION.search(prefix):
+        if _negated(text, match.start(), match.group(0)):
             continue
         return match.group(0)
     return None
@@ -1211,14 +1241,18 @@ def _violations(snapshot, text):
     # Always forbidden: attribution / probability / certainty claims.
     hit('responsibility_attribution', r'(?:责任主体|责任方|排污主体|污染主体)\s*(?:是|为|应为|就是)')
     hit('responsibility_attribution', r'(?:企业|公司|工厂|厂|排污口|排口)[^。；\n]{0,14}(?:就是|系|是本次|是污染|造成本次|导致本次|排放造成|排污造成|污染源)')
-    hit('responsibility_attribution', r'(?:污染物|污染|异常)[^。；\n]{0,12}(?:来自|由)[^。；\n]{0,16}(?:企业|公司|工厂|排污口|排口)')
+    hit('responsibility_attribution', r'(?:污染物|污染|异常)[^。；\n]{0,12}(?:来自|由)[^。；\n]{0,16}(?:企业|公司|工厂|化工厂|厂区|排污口|排口)')
+    hit('responsibility_attribution', r'(?:污染物|污染|异常)[^。；\n]{0,12}(?:就是|系|是)[^。；\n]{0,12}(?:企业|公司|工厂|化工厂|厂区|排污口|排口)')
+    hit('responsibility_attribution', r'(?:企业|公司|工厂|化工厂|厂区|排污口|排口)[^。；\n]{0,14}(?:造成|导致|引起)(?:本次|污染|的|了)?')
     hit('probability_claim', r'(?:概率|置信度|准确率|可能性|显著性)[^。；\n]{0,8}(?:为|是|达|约|=|：|:)?\s*\d+(?:\.\d+)?\s*%')
     hit('probability_claim', r'(?:概率|置信度|准确率)[^。；\n]{0,6}(?:较高|很高|达到|超过|为\s*\d)')
     hit('certainty_claim', r'(?:一定|必然|肯定|确凿)(?:会|能)?(?:检出|检测到|证明|确定|是)')
     hit('certainty_claim', r'(?:确认|证明|认定)[^。；\n]{0,12}(?:污染源|责任主体|排污企业|唯一来源)')
+    hit('certainty_claim', r'(?:确认|证明|认定)[^。；\n]{0,10}(?:污染来自|污染由|污染就是|造成本次|造成污染|排放造成|(?:其|的)?责任(?:主体)?)')
     if flags.get('synthetic'):
         hit('synthetic_real_entity', r'(?:真实企业|实际企业|当地企业|具体企业|某企业|某公司|某某公司|有限公司|真实排口|真实排污口|排污许可证|高德|POI)')
-        hit('synthetic_real_entity', r'(?:现场实测|实际污染事件|真实污染事件|真实河道污染|当地污染事实)')
+        hit('synthetic_real_entity', r'(?:某某|某|当地|实际|具体|真实|涉事|相关)?(?:化工企业|化工公司|化工园区|化工厂|工厂|厂区|企业|公司|排污单位|排污企业|工业园区|工业园|园区|排污口|排口)')
+        hit('synthetic_real_entity', r'(?:现场实测|实际污染事件|真实污染事件|真实河道污染|当地污染事实|联系(?:该|相关|当地)?企业|联系(?:该|相关|当地)?公司)')
     if len(flags.get('compatible_labels') or []) > 1 or flags.get('tied'):
         hit('tie_preferred_source', r'(?:首选|最可能|最有可能|最佳候选|最佳情景|唯一来源|唯一可能|首选来源|排名第一|排在首位|推荐(?:选择|使用|作为))[^。；\n]{0,14}(?:候选|情景|来源|排口|企业|是|为)?')
         hit('tie_preferred_source', r'(?:候选|情景|来源)[^。；\n]{0,10}(?:更可能|优于|胜过|排在前面|排第一)')

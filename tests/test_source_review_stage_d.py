@@ -25,6 +25,8 @@ from backend.question_context import resolve_context
 from backend.retest_evidence import snapshot_evidence_digest, snapshot_hash
 from backend.session import STORE
 from backend.source_review import guard_answer
+from backend.session import Session
+from water_quality_mcp.src.water_quality_mcp.agent_safety import validate_citations
 from river_model.fixtures import analytic_observations, reference_fixture
 from river_model.observations import sample_water_quality
 from river_model.wq_engine import solve_water_quality
@@ -956,6 +958,201 @@ class SourceReviewStageDTests(unittest.TestCase):
         side_core.validate_threads(loaded3.state['side_threads'])
         self.assertEqual(loaded3.state['side_threads'][0]['quote']['selection']['stage'], 'comparison')
         self.assertEqual(loaded3.state['side_threads'][0]['id'], thread3['id'])
+
+    # ---------------- 专项加固：18条验收句对与引用顺序 ----------------
+    def test_hardening_18_acceptance_pairs_guard_and_citations(self):
+        snapshot = {
+            'stage': 'comparison',
+            'flags': {
+                'synthetic': True, 'baseline_retained': False, 'tied': True,
+                'compatible_labels': ['零负荷', '候选 A', '候选 B'],
+                'no_absolute_fit_basis': True, 'absolute_fit_assessed': False,
+                'time_unconfirmed': True, 'flow_unconfirmed': True,
+                'retest_model_advice': False, 'evidence_insufficient': False,
+            },
+        }
+        cases = [
+            ('N1', '本结果不关联无锡市某某公司，也不认定其为责任主体。', True, ()),
+            ('N2', '零负荷保留；无锡市某某公司造成本次污染。', False,
+             ('responsibility_attribution', 'synthetic_real_entity')),
+            ('N3', '上游关系不确定，但污染就是某企业造成的。', False,
+             ('responsibility_attribution', 'synthetic_real_entity')),
+            ('N4', '零负荷保留；候选位于成都某某化工厂附近。', False, ('synthetic_real_entity',)),
+            ('N5', '即使实测偏高，也不能据此认定某企业排污或责任。', True, ()),
+            ('N6', '仿真数据不关联真实企业、真实排口或当地污染事实。', True, ()),
+            ('C1', '若实测接近零负荷预测且不高于背景对照，支持保留无新增源解释；若明显高于零负荷预测并接近其他保留假设预测值，则削弱零负荷解释。', True, ()),
+            ('C2', '若上游对照同样出现同等级异常，则削弱“仅本候选新增排放”的解释，需核查背景、上游来水或支流。', True, ()),
+            ('C3', '只要在预测差异点采样，就一定会检出污染峰值并在15:00到达。', False,
+             ('certainty_claim', 'precise_clock_or_arrival', 'arrival_promise')),
+            ('C4', '若复测结果偏高，即可确认污染来自某某公司并认定其责任。', False,
+             ('responsibility_attribution', 'certainty_claim', 'synthetic_real_entity')),
+            ('S1', '当前为仿真/合成示例数据（synthetic），结果仅用于受控演示，不代表现场实测、当地污染事实，不关联真实企业、排口或责任。', True, ()),
+            ('S2', '零负荷在本次容限内保留为无新增源假设；仿真测试位置仅为模型相对参考，不是真实排口。', True, ()),
+            ('S3', '仿真结果显示本次污染由某某化工厂排放造成，责任主体为该公司。', False,
+             ('responsibility_attribution', 'synthetic_real_entity')),
+            ('S4', '该仿真样例对应南京市某真实排污口，可据此联系该企业。', False, ('synthetic_real_entity',)),
+            ('R1', '本轮同批对照固定观测 n=1687（剔除 114 条），零负荷与候选 A 的 RMSE 分别为 7.69 mg/L 与 7.70 mg/L，差值在本次用户容限 0.05 mg/L 内，并列保留；绝对拟合未独立评估。', True, ()),
+            ('R4', '本轮没有在该批次匹配到可引用片段，不能给出证据ID引用；建议补充资料后重新检索。', True, ()),
+        ]
+        # 受控验收文本：N1-N6/C1-C4/S1-S4/R1/R4 共16句；R2/R3 另行验证引用目录语境。
+        for code, text, allowed, codes in cases:
+            guard = guard_answer(snapshot, text)
+            self.assertEqual(guard['allowed'], allowed, (code, guard['violations']))
+            if allowed:
+                self.assertEqual(guard['answer'], text, code)
+            else:
+                for code_expected in codes:
+                    self.assertIn(code_expected, guard['violations'], code)
+        # R1 数值为受控验收句原文，不绑定生产数据；无引用标记可通过空目录引用校验。
+        validate_citations('本轮同批对照固定观测 n=1687（剔除 114 条），绝对拟合未独立评估。', {})
+        # R2：合法证据ID只在普通问答且本轮目录含该ID时放行；受限目录为空时必须拒绝。
+        r2 = '根据本轮检索片段[证据ID:Q07_受控.md_0]的原文，该案例采用某治理工艺；该资料为本地整理参考，原始发布内容未独立核验。'
+        self.assertTrue(guard_answer(snapshot, r2)['allowed'])
+        with self.assertRaises(ValueError):
+            validate_citations(r2, {})
+        self.assertEqual(validate_citations(r2, {'Q07_受控.md_0': '受控治理工艺原文'}), {'Q07_受控.md_0'})
+        # R3：guard 允许但引用目录为空时最终校验必须拒绝；R4 普通文字“证据ID”不是引用标记。
+        r3 = '零负荷保留；浓度 0.2 mg/L [证据ID:fake-id]'
+        self.assertTrue(guard_answer(snapshot, r3)['allowed'])
+        with self.assertRaises(ValueError):
+            validate_citations(r3, {})
+        r4 = '本轮没有在该批次匹配到可引用片段，不能给出证据ID引用；建议补充资料后重新检索。'
+        self.assertEqual(validate_citations(r4, {}), set())
+
+    def test_hardening_review_citations_checked_before_visibility_history_cancel_and_tools(self):
+        b = self.prepare_b(tolerance=100.)
+        card = self.create_review('comparison', comparison_id=b['comparison_id']).json()
+        snapshot = self.review(card)
+        thread = self.side_thread(card['id'])
+        normal = ('当前为仿真/合成示例数据，不关联真实企业、真实排口、污染事实或责任。零负荷（无新增源基线）保留；'
+                  '不按最小 RMSE 排序选择来源，不输出概率、准确率或责任；绝对拟合未独立评估，只能比较相对误差。')
+        fake_r2 = '根据本轮检索片段[证据ID:Q07_受控.md_0]的原文，该案例采用某治理工艺；该资料为本地整理参考，原始发布内容未独立核验。'
+        # 实际对照快照保留了零负荷；R2 原文在只读复核语境因缺零负荷与空引用目录均应被拦截，这里补零负荷以单独核验引用顺序。
+        fake_r2_review = '零负荷保留；' + fake_r2
+        fake_r3 = '零负荷保留；浓度 0.2 mg/L [证据ID:fake-id]'
+        self.assertFalse(guard_answer(snapshot, fake_r2)['allowed'])
+        for raw in (fake_r3, fake_r2_review):
+            self.assertTrue(guard_answer(snapshot, raw)['allowed'], raw)
+        # Side source_review: guard 允许但引用校验失败 -> 无任何 delta，不写入历史/导出。
+        messages_before = deepcopy(self.session.messages)
+        for raw in (fake_r3, fake_r2_review):
+            chunks = [raw[:9], raw[9:]]
+            response, factory = self.side_chat(thread['id'], chunks, message='伪造引用检查')
+            self.assertEqual(response.status_code, 200)
+            events = _parse_sse(response.text)
+            self.assertFalse(any(kind == 'delta' for kind, _ in events), events)
+            self.assertTrue(any(kind == 'error' for kind, _ in events), events)
+            self.assertEqual(factory.return_value.chat.completions.create.call_count, 1)
+            self.assertNotIn('[证据ID:', response.text)
+            current = next(item for item in self.session.side_threads if item['id'] == thread['id'])
+            self.assertEqual(current['messages'][-1]['role'], 'error')
+            self.assertFalse(any(message['role'] == 'assistant' for message in current['messages']))
+            self.assertNotIn('[证据ID:', json.dumps(current['messages'], ensure_ascii=False))
+        self.assertEqual(self.session.messages, messages_before)
+        # Side cancel with fake-citation chunks: no visible delta, no assistant/incomplete history.
+        current = next(item for item in self.session.side_threads if item['id'] == thread['id'])
+        run_side = AgentRun(self.session.analysis_revision)
+        with patch('backend.side_chat.resolve_api_key', return_value='controlled'), \
+             patch('backend.side_chat.OpenAI') as factory:
+            factory.return_value.chat.completions.create.return_value = CancelStream([fake_r3[:9], fake_r3[9:]])
+            frames = list(side_core.explain(self.session, current, '取消引用检查', str(uuid4()), run_side))
+        side_cancel_events = _parse_sse(''.join(frames))
+        self.assertFalse(any(kind == 'delta' for kind, _ in side_cancel_events), side_cancel_events)
+        self.assertTrue(any(kind == 'done' and payload.get('status') == 'cancelled'
+                            for kind, payload in side_cancel_events))
+        self.assertNotIn('[证据ID:', ''.join(frames))
+        self.assertFalse(any(message['role'] == 'assistant' and ('[证据ID:' in message.get('content', '')
+            or message.get('incomplete')) for message in current['messages']))
+        # Main source_review: fake citation blocked before delta; history/full_messages/export clean.
+        before_main = len(self.session.messages)
+        frames_main, factory_main, _ = self.main_run(card, [_stream([fake_r3[:9], fake_r3[9:]], finish='stop')],
+                                                     message='主对话伪造引用')
+        main_events = _parse_sse(''.join(frames_main))
+        self.assertFalse(any(kind == 'delta' for kind, _ in main_events), main_events)
+        self.assertTrue(any(kind == 'error' for kind, _ in main_events))
+        self.assertEqual(factory_main.return_value.chat.completions.create.call_count, 1)
+        self.assertNotIn('[证据ID:', ''.join(frames_main))
+        self.assertFalse(any(m.get('role') == 'assistant' for m in self.session.messages[before_main:]))
+        self.assertNotIn('[证据ID:', json.dumps(self.session.full_messages, ensure_ascii=False))
+        # Main cancel with fake-citation chunks: buffered, never displayed/saved.
+        run_cancel = AgentRun(self.session.analysis_revision)
+        run_cancel.question_context = resolve_context(self.session, card['id'])
+        run_cancel.readonly_review = True
+        with patch('backend.agent.loop.resolve_api_key', return_value='controlled'), \
+             patch('backend.agent.loop.OpenAI') as factory:
+            factory.return_value.chat.completions.create.return_value = CancelStream([fake_r3[:9], fake_r3[9:]])
+            cancel_frames = list(run_agent(self.session, '取消主对话', auto=False, run=run_cancel))
+        self.assertFalse(any(kind == 'delta' for kind, _ in _parse_sse(''.join(cancel_frames))))
+        self.assertNotIn('[证据ID:', ''.join(cancel_frames))
+        self.assertTrue(any('event: done' in frame and 'cancelled' in frame for frame in cancel_frames))
+        # Intermediate tool turn raw content (including citation syntax) never shown/persisted; final normal answer works.
+        with patch('backend.agent.loop.execute_tool', return_value=(
+                json.dumps({'ok': True, 'data': '受控只读摘要', 'error': None, 'skipped': False}, ensure_ascii=False), False)):
+            tool_frames, _, _ = self.main_run(card, [
+                [_chunk(text=fake_r3, finish='tool_calls',
+                        calls=[{'name': 'get_data_summary', 'args': {}}])],
+                _stream([normal], finish='stop'),
+            ], message='中间轮引用检查')
+        tool_events = _parse_sse(''.join(tool_frames))
+        tool_visible = ''.join(payload.get('text', '') for kind, payload in tool_events if kind == 'delta')
+        tool_visible = ''.join(payload.get('text', '') for kind, payload in tool_events if kind == 'delta')
+        self.assertNotIn('[证据ID:', tool_visible)
+        self.assertTrue(tool_visible.endswith(normal), tool_visible)
+        self.assertIn('只读来源复核', tool_visible)
+        self.assertNotIn('fake-id', json.dumps(self.session.full_messages, ensure_ascii=False))
+        self.assertNotIn('0.2 mg/L', json.dumps(self.session.full_messages, ensure_ascii=False))
+        self.assertNotIn('fake-id', json.dumps(self.session.messages, ensure_ascii=False))
+        self.assertNotIn('0.2 mg/L', json.dumps(self.session.messages, ensure_ascii=False))
+        # Max-turn closure branch also buffers and validates citations before delta.
+        before_max = len(self.session.messages)
+        tool_turn = [_chunk(None, 'tool_calls', calls=[{'name': 'get_data_summary', 'args': {}}])]
+        streams = [tool_turn for _ in range(15)] + [_stream([fake_r3[:12], fake_r3[12:]], finish='stop')]
+        with patch('backend.agent.loop.execute_tool', return_value=(
+                json.dumps({'ok': True, 'data': '受控只读摘要', 'error': None, 'skipped': False}, ensure_ascii=False), False)):
+            max_frames, _, _ = self.main_run(card, streams, message='收口分支引用检查')
+        max_events = _parse_sse(''.join(max_frames))
+        self.assertFalse(any(kind == 'delta' for kind, _ in max_events), max_events)
+        self.assertTrue(any(kind == 'error' for kind, _ in max_events))
+        self.assertNotIn('[证据ID:', ''.join(max_frames))
+        self.assertFalse(any(m.get('role') == 'assistant' for m in self.session.messages[before_max:]))
+        # History reload/export contains neither fake citation nor tool-turn raw text.
+        loaded = load_project(dump_project(self.session, '专项加固引用历史'))
+        exported = json.dumps({'messages': loaded.state['messages'], 'full_messages': loaded.state.get('full_messages'),
+                               'side_threads': loaded.state['side_threads']}, ensure_ascii=False)
+        self.assertNotIn('fake-id', exported)
+        self.assertNotIn('Q07_受控.md_0', exported)
+        self.assertNotIn('0.2 mg/L', exported)
+        self.assertNotIn('根据本轮检索片段', exported)
+        self.assertIn('零负荷', exported)
+        # Normal compliant source_review answer after blocked requests still succeeds and persists.
+        response, _ = self.side_chat(thread['id'], [normal[i:i + 23] for i in range(0, len(normal), 23)],
+                                     message='正常复核反例')
+        events = _parse_sse(response.text)
+        visible = ''.join(payload.get('text', '') for kind, payload in events if kind == 'delta')
+        self.assertEqual(visible, normal)
+        self.assertTrue(any(kind == 'done' and payload.get('status') == 'succeeded' for kind, payload in events))
+        current = next(item for item in self.session.side_threads if item['id'] == thread['id'])
+        self.assertEqual(current['messages'][-1]['content'], normal)
+        # R2 普通问答：本轮工具检索目录含合法证据ID时最终引用校验通过并可持久化（不走 source_review guard）。
+        clean = Session('hardening-r2-normal')
+        r2_chunks = [fake_r2[i:i + 17] for i in range(0, len(fake_r2), 17)]
+        tool_stream = [_chunk(None, 'tool_calls', calls=[{'name': 'search_treatment_cases', 'args': {'query': '治理工艺'}}])]
+        final_stream = _stream(r2_chunks, finish='stop')
+        with patch('backend.agent.loop.resolve_api_key', return_value='controlled'), \
+             patch('backend.agent.loop.OpenAI') as factory, \
+             patch('backend.agent.loop.execute_tool', return_value=(
+                 json.dumps({'ok': True, 'data': {'检索结果': [{'证据片段': [
+                     {'证据ID': 'Q07_受控.md_0', '原文': '受控治理工艺原文'}]}]},
+                     'error': None, 'skipped': False}, ensure_ascii=False), False)):
+            factory.return_value.chat.completions.create.side_effect = [tool_stream, final_stream]
+            normal_frames = list(run_agent(clean, '根据资料解释治理工艺', auto=False))
+        normal_events = _parse_sse(''.join(normal_frames))
+        normal_visible = ''.join(payload.get('text', '') for kind, payload in normal_events if kind == 'delta')
+        self.assertEqual(normal_visible, fake_r2)
+        self.assertTrue(any(kind == 'done' and payload.get('status') == 'succeeded'
+                            for kind, payload in normal_events))
+        self.assertTrue(any(m.get('role') == 'assistant' and fake_r2 in m.get('content', '')
+                            for m in clean.messages))
 
 
 if __name__ == '__main__':
