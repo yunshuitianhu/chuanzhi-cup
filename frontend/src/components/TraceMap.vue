@@ -150,12 +150,7 @@ function initMap() {
       }
     }
     if (link) link.title = 'Leaflet 署名（保留完整链接）'
-    control.addEventListener('click', event => {
-      if (control.classList.contains('attribution-below') && link && event.target.closest && event.target.closest('a')) {
-        // 小屏独立行：保留链接可点击；仅拦截会离开当前页的默认跳转，避免演示数据上下文丢失。
-        event.preventDefault()
-      }
-    })
+    // 署名链接保持默认可点击：不拦截跳转。
     map.on('resize', sync)
     sync()
     setTimeout(sync, 0)
@@ -349,11 +344,18 @@ onBeforeUnmount(() => {
 watch(() => [store.status.has_data, store.status.black_spot_count, store.status.analysis_revision, store.status.detection_algorithm_version, store.status.results_revision], load)
 watch([showHeat, showClusters, showTop5, showTrack, heatRadius, heatOpacity], () => render())
 watch(selectedId,renderSelection)
-watch(selectedId,id=>emit('select',id===null?null:(data.value?.samples?.find(sample=>sample.id===id)||null)))
+watch(selectedId,id=>{ if (focusingFromParent) return; emit('select',id===null?null:(data.value?.samples?.find(sample=>sample.id===id)||null)) })
+let focusingFromParent = false
 function focusEvidence() {
   const sample=data.value?.samples?.find(s=>s.id===props.focusSampleId)
+  if (props.focusSampleId === null) {
+    if (selectedId.value !== null) { focusingFromParent = true; selectedId.value = null; nearbyIds.value = []; focusingFromParent = false }
+    return
+  }
+  focusingFromParent = true
   selectedId.value=sample?.id??null
   nearbyIds.value=sample?[sample.id]:[]
+  focusingFromParent = false
 }
 watch(()=>props.focusSampleId,focusEvidence)
 watch(()=>props.simulation,load)

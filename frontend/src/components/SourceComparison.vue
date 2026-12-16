@@ -376,10 +376,7 @@ let clearOnUnmount=false
 onMounted(()=>{
   // 仅在已有同范围草稿时恢复“输入”字段并提示；不恢复令牌/结果/确认，也不会自动运行。
   const saved=loadComparisonInputs(inputStorage(),scopeKey.value)
-  if(saved&&!store.sourceComparison&&!result.value&&draftInputs.value)recoveryNotice.value={saved:false,
-    saved:true,
-    title:'已填入上次填写的对照参数（未运行，需重新确认）。',
-    text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；点击下方按钮才会把上次填写的参数填回表单，请核对后重新勾选确认再运行。'}
+  if(saved&&!store.sourceComparison&&!result.value&&draftInputs.value)recoveryNotice.value={saved:saved,title:'已填入上次填写的对照参数（未运行，需重新确认）。',text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；点击下方按钮才会把上次填写的参数填回表单，请核对后重新勾选确认再运行。'}
 })
 watch(draftInputs,value=>{if(!result.value&&!submitting.value)saveComparisonInputs(inputStorage(),scopeKey.value,value)}, {deep:true})
 watch(result,value=>{recordQuery.value='';showAllIds.value=false;if(value)recoveryNotice.value=null})

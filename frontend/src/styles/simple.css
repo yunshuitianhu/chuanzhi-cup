@@ -59,3 +59,16 @@ html[data-text-size="large"] .simple-intro h1{font-size:clamp(26px,3vw,34px)}
 html[data-text-size="large"] .simple-intro{padding:4px 0 6px}
 html[data-text-size="large"] .simple-card .step-tip{margin:6px 0 10px}
 @media(max-width:600px){.simple-header{padding:4px 10px;gap:2px 8px}.simple-header a,.simple-header span{font-size:15px;line-height:1.4}.simple-text-size{min-height:32px;padding:0 10px}.simple-page{padding-left:12px;padding-right:12px}.simple-identity{padding:2px 10px}}
+/* 收尾：第2步在窄屏/大字下收起重复的大标题与副标题，只留小字仿真身份行，首屏可直接点到“查看预警记录”。 */
+@media(max-width:600px){
+ .simple-page.step-results .simple-intro{padding:2px 0 4px}
+ .simple-page.step-results .simple-intro h1,.simple-page.step-results .simple-intro-sub{display:none}
+ .simple-page.step-results .simple-steps{margin:4px 0 6px}
+ .simple-page.step-results .simple-card .step-tip{margin:0 0 6px;padding:2px 4px}
+ .simple-page.step-results .simple-card{padding-top:10px}
+}
+html[data-text-size="large"] .simple-page.step-results .simple-intro{padding:2px 0 4px}
+html[data-text-size="large"] .simple-page.step-results .simple-intro h1,html[data-text-size="large"] .simple-page.step-results .simple-intro-sub{display:none}
+html[data-text-size="large"] .simple-page.step-results .simple-steps{margin:4px 0 6px}
+html[data-text-size="large"] .simple-page.step-results .simple-card .step-tip{margin:0 0 6px;padding:2px 4px}
+html[data-text-size="large"] .simple-page.step-results .simple-card{padding-top:10px}

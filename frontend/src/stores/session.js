@@ -9,6 +9,9 @@ import { isQuestionContext, questionContextMatches, contextQuestion, sourceRevie
  * 对应原 app.py 的 st.session_state：数据、分析结果、配置集中在此，
  * 各视图组件从这里读取，避免层层传 props。
  */
+// 本页运行期间是否曾拿到过同批对照令牌（刷新即清空，不持久化）。
+let comparisonTokenHeld = false
+
 export const useSessionStore = defineStore('session', {
   /** @returns {import('../types/contracts').SessionState} */
   state: () => ({
@@ -282,6 +285,7 @@ export const useSessionStore = defineStore('session', {
       /** @type {import('../types/contracts').JsonObject} */
       const scope = result.scope && typeof result.scope === 'object' && !Array.isArray(result.scope) ? result.scope : {}
       this.comparisonInvalidated = false
+      comparisonTokenHeld = true
       this.sourceComparison = {
         comparison_id: result.comparison_id,
         workspace: this.workspaceRevision,
@@ -299,6 +303,8 @@ export const useSessionStore = defineStore('session', {
     },
     /** 刷新/离开页面后旧对照令牌不可复用（仅标记提示，不保存旧证据、不自动计算）。 */
     markComparisonExpired() {
+      // 只有曾在本页持有过对照令牌（模块内存态，不落盘）才算“失效”；首次打开从未持有过时不误报。
+      if (!comparisonTokenHeld && !this.comparisonInvalidated) return
       this.comparisonInvalidated = true
     },
     /** @param {string|null} [comparisonId] */

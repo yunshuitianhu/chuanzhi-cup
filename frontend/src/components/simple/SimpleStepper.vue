@@ -11,7 +11,7 @@ watch(() => props.step, () => { expanded.value = false })
       <span>0{{i+1}}</span><strong>{{label}}</strong><small>{{states[i]}}</small>
     </button>
     <div class="simple-step-row">
-      <p class="simple-step-compact" aria-live="polite">第 {{step+1}} / {{labels.length}} 步 · {{labels[step]}}<small>{{states[step]}}</small></p>
+      <p class="simple-step-compact" aria-live="polite">第 {{step+1}} / {{labels.length}} 步 · {{labels[step]}}<small class="step-state">{{states[step]}}</small></p>
       <button type="button" class="simple-step-toggle" :aria-expanded="expanded" aria-controls="simple-step-list" @click="expanded=!expanded">{{ expanded ? '收起步骤' : '切换步骤' }}</button>
     </div>
   </nav>
@@ -26,13 +26,22 @@ watch(() => props.step, () => { expanded.value = false })
   .simple-steps button:not(.simple-step-toggle){display:none}
   .simple-step-row{display:flex;align-items:center;gap:8px;margin:0;padding:6px 10px 6px 14px;background:#122735;border:1px solid #315365;border-radius:10px}
   .simple-step-toggle{display:inline-flex;align-items:center;min-height:36px;padding:4px 12px;background:#1a3242;color:var(--c-ink);border:1px solid #426071;border-radius:7px;font:inherit;cursor:pointer;white-space:nowrap}
-  .simple-steps.steps-expanded button:not(.simple-step-toggle){display:flex;margin:8px 0 0}
+  .simple-steps.steps-expanded button:not(.simple-step-toggle){display:flex;flex-direction:column;text-align:left;gap:2px;margin:0;padding:8px 12px;background:#122735;border:1px solid #315365;border-radius:10px;color:#adc3ce;cursor:pointer}
+  .simple-steps.steps-expanded button[aria-current]{background:#c2e5df;color:#18343c;border-color:#c2e5df}
   .simple-steps.steps-expanded{grid-template-columns:repeat(2,minmax(0,1fr));display:grid}
   .simple-steps.steps-expanded .simple-step-row{grid-column:1/-1}
-  .simple-step-compact{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;flex:1;color:var(--c-ink);font-weight:600;line-height:1.5}
-  .simple-step-compact small{font-size:var(--font-small);color:var(--c-accent);font-weight:500}
+  .simple-step-compact{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 8px;margin:0;flex:1;min-width:0;color:var(--c-ink);font-weight:600;line-height:1.5}
+  .simple-step-compact .step-state{font-size:var(--font-small);color:var(--c-accent);font-weight:500;white-space:nowrap}
 }
-:global(html[data-text-size="large"]) .simple-steps{display:block;margin:8px 0 16px}
-:global(html[data-text-size="large"]) .simple-steps button{display:none}
-:global(html[data-text-size="large"]) .simple-step-compact{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;padding:12px 14px;background:#122735;border:1px solid #315365;border-radius:10px;color:var(--c-ink);font-weight:600;line-height:1.5}
+/* 大字模式：与手机一致只显示单行进度 + “切换步骤”；展开时才显示 4 张步骤卡（不再与切换按钮同时出现）。 */
+:global(html[data-text-size="large"] .simple-steps) {display:block;margin:8px 0 12px}
+:global(html[data-text-size="large"] .simple-steps button:not(.simple-step-toggle)) {display:none}
+:global(html[data-text-size="large"] .simple-step-row) {display:flex;align-items:center;gap:8px;margin:0;padding:6px 10px 6px 14px;background:#122735;border:1px solid #315365;border-radius:10px}
+:global(html[data-text-size="large"] .simple-step-compact) {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 8px;margin:0;flex:1;min-width:0;color:var(--c-ink);font-weight:600;line-height:1.5}
+:global(html[data-text-size="large"] .simple-step-compact .step-state) {font-size:var(--font-small);color:var(--c-accent);font-weight:500;white-space:nowrap}
+:global(html[data-text-size="large"] .simple-step-toggle) {display:inline-flex;align-items:center;min-height:40px;padding:4px 12px;background:#1a3242;color:var(--c-ink);border:1px solid #426071;border-radius:7px;font:inherit;cursor:pointer;white-space:nowrap}
+:global(html[data-text-size="large"] .simple-steps.steps-expanded) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+:global(html[data-text-size="large"] .simple-steps.steps-expanded button:not(.simple-step-toggle)) {display:flex;margin:0;padding:10px 14px;text-align:left;flex-direction:column;gap:2px;background:#122735;border:1px solid #315365;border-radius:10px;color:#adc3ce;cursor:pointer}
+:global(html[data-text-size="large"] .simple-steps.steps-expanded button[aria-current]) {background:#c2e5df;color:#18343c;border-color:#c2e5df}
+:global(html[data-text-size="large"] .simple-steps.steps-expanded .simple-step-row) {grid-column:1/-1}
 </style>
