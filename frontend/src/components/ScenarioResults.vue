@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { scenarioVerdictLabel } from '../utils/sourceLabels'
 interface Observation {
   record_id: number
   chainage_m: number
@@ -11,7 +12,7 @@ interface Scenario {
   effective_m: number | null
   rmse_mgL: number
   gain_mgL: number
-  within: boolean
+  within: boolean | null
   worst: Observation & { simulated_mgL: number }
 }
 interface Comparison {
@@ -33,26 +34,26 @@ const fmt = (n:number) => Number(n.toPrecision(5)).toString()
 
 <template>
   <div class="results">
-    <p role="status"><strong>{{ data.verdict }}</strong></p>
+    <p role="status" class="verdict"><strong>{{ data.verdict }}</strong></p>
     <p>{{ data.constituent==='do'?'溶解氧':'氨氮' }} · {{ data.matched }} 条配准观测 · 容限 {{ data.tolerance_mgL }} mg/L</p>
     <p>有源情景均排放{{ data.pollutant_type==='cbod'?' CBOD':'氨氮' }} {{ data.load_kg }} kg，从第 {{ data.source_start_h }} 小时起，持续 {{ data.duration_min }} 分钟。</p>
     <div class="scroll" role="region" aria-label="情景误差对照" tabindex="0">
       <table>
-        <thead><tr><th>情景</th><th>输入 → 计算桩号 m</th><th>RMSE</th><th>较零负荷减少</th><th>判定</th><th>最大偏差记录 · 观测 → 模拟</th></tr></thead>
+        <thead><tr><th>情景</th><th>输入位置 → 模型计算位置（m）</th><th>平均误差 RMSE（mg/L）</th><th>比零负荷少多少误差（mg/L）</th><th>结论</th><th>差距最大记录：观测 → 模型（mg/L）</th></tr></thead>
         <tbody><tr v-for="s in data.scenarios" :key="s.label">
           <th>{{ s.label }}</th>
-          <td data-label="输入 → 计算桩号 m">{{ s.effective_m===null?'—':s.requested_m+' → '+fmt(s.effective_m) }}</td>
-          <td data-label="RMSE">{{ fmt(s.rmse_mgL) }}</td>
-          <td data-label="较零负荷减少">{{ s.requested_m===null?'—':fmt(s.gain_mgL) }}</td>
-          <td data-label="判定" :class="{within:s.within}">{{ s.within?'容限内':'超出' }}</td>
-          <td data-label="最大偏差记录 · 观测 → 模拟">#{{ s.worst.record_id }} · {{ fmt(s.worst.measured_mgL) }} → {{ fmt(s.worst.simulated_mgL) }}</td>
+          <td data-label="输入位置 → 模型计算位置（m）">{{ s.effective_m===null?'—':s.requested_m+' → '+fmt(s.effective_m) }}</td>
+          <td data-label="平均误差 RMSE（mg/L）">{{ fmt(s.rmse_mgL) }}</td>
+          <td data-label="比零负荷少多少误差（mg/L）">{{ s.requested_m===null?'—':fmt(s.gain_mgL) }}</td>
+          <td data-label="结论" :class="{within:s.within}" :title="s.within===null||s.within===undefined?'未判定':(s.within?'within_tolerance':'exceeds_tolerance')">{{ scenarioVerdictLabel(s) }}</td>
+          <td data-label="差距最大记录：观测 → 模型（mg/L）">#{{ s.worst.record_id }} · {{ fmt(s.worst.measured_mgL) }} → {{ fmt(s.worst.simulated_mgL) }}</td>
         </tr></tbody>
       </table>
     </div>
-    <p>浓度与误差单位均为 mg/L。负的减少量表示误差增大。零负荷保留原背景和反应过程。</p>
+    <p>浓度与误差单位均为 mg/L。负的“少多少误差”表示误差增大。零负荷保留原背景和反应过程；结论只表示是否在用户设定的容限内。</p>
     <div v-if="data.contrast" class="contrast">
       <strong>优先复核记录 #{{ data.contrast.record_id }}</strong>
-      <p>桩号 {{ fmt(data.contrast.chainage_m) }} m · T+{{ fmt(data.contrast.time_h) }} h · 观测 {{ fmt(data.contrast.measured_mgL) }} mg/L</p>
+      <p>距上游起算位置 {{ fmt(data.contrast.chainage_m) }} m · 模拟开始后 {{ fmt(data.contrast.time_h) }} h · 观测 {{ fmt(data.contrast.measured_mgL) }} mg/L</p>
       <span v-for="v in data.contrast.values" :key="v.label">{{ v.label }} {{ fmt(v.mgL) }} mg/L</span>
       <p>该处预测差距最大，为 {{ fmt(data.contrast.spread_mgL) }} mg/L。多组符合时仅比较容限内情景，否则比较全部情景。</p>
     </div>

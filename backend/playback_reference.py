@@ -1,5 +1,6 @@
 """从当前数据建议单向航段，支持未确认的地图情景预览。"""
 import numpy as np
+import pandas as pd
 from river_model.cruise_alignment import _coordinates, utc_times, audit_track, distance, reference_geometry
 
 
@@ -52,6 +53,76 @@ def suggest_reference(df):
     if not candidates:
         raise ValueError('未找到有效单向航段，请提供独立参考线；不会补造GPS')
     return max(candidates,key=lambda c:c['length_m'])
+
+
+def suggest_alignment_segments(df, timezone='Asia/Shanghai', limit=3):
+    """配准参考线候选：按当前轨迹的 GPS/时间连续性与航段检查切分，逐段跑 audit_track。
+
+    只返回“船行方向”下的连续单向候选起止记录（0 起），不推断水流方向、不自动确认、不写配置；
+    编号随数据由算法产生，调用方可只用于预览后由用户显式填入。仅作建议，不保证覆盖模型河长。
+    """
+    if df is None or len(df) < 2:
+        return {'records': 0, 'candidates': [], 'notice': '当前数据不足 2 条记录，无法建议连续片段，请提供独立参考线。'}
+    try:
+        coordinates, valid = _coordinates(df)
+        times = utc_times(df.get('datetime', pd.Series(pd.NaT, index=df.index)), timezone)
+    except ValueError as exc:
+        return {'records': int(len(df)), 'candidates': [], 'notice': str(exc)}
+    good = valid & ~times.isna()
+    indices = np.flatnonzero(good)
+    if len(indices) < 2:
+        return {'records': int(len(df)), 'candidates': [], 'notice': '记录缺少可用 GPS 或时间，无法建议连续片段；不会补造坐标或时间。'}
+    runs = np.split(indices, np.flatnonzero(np.diff(indices) > 1) + 1)
+    pending = [(int(r[0]), int(r[-1])) for r in runs if len(r) > 1]
+    found, rejected = [], []
+    while pending:
+        raw_start, raw_end = pending.pop(0)
+        if raw_end - raw_start < 1:
+            continue
+        seg = df.iloc[raw_start:raw_end+1]
+        warnings = audit_track(seg, timezone).get('warnings') or []
+        if not warnings:
+            try:
+                cand = reference_segment(df, raw_start, raw_end)
+                cand['reason'] = '该段通过单向航段检查（无返航/缺坐标/时间问题）'
+                found.append(cand)
+                continue
+            except ValueError:
+                pass
+        rejected.append({'start': raw_start, 'end': raw_end, 'warnings': warnings})
+        # 在离起点最远处切开，避免把返航段累计进参考线；不使用任何固定编号。
+        split = raw_start + int(np.argmax(distance(coordinates[raw_start], coordinates[raw_start:raw_end+1])))
+        if split <= raw_start or split >= raw_end:
+            split = (raw_start + raw_end) // 2
+        if split > raw_start:
+            pending.append((raw_start, split))
+        if split < raw_end:
+            pending.append((split + 1, raw_end))
+    found.sort(key=lambda c: (-c['length_m'], c['start'], c['end']))
+    candidates = [{
+        'start': c['start'], 'end': c['end'], 'records': c['end'] - c['start'] + 1,
+        'length_m': round(float(c['length_m']), 1),
+        'start_time': _cell_time(df, c['start']), 'end_time': _cell_time(df, c['end']),
+        'reason': c['reason'],
+    } for c in found[:max(1, int(limit))]]
+    return {
+        'records': int(len(df)),
+        'candidates': candidates,
+        'rejected_summary': rejected[:6],
+        'notice': ('候选只按当前航段检查给出船行方向下的连续单向片段（建议片段不写死编号、未推断水流方向、未自动确认）；'
+                   '请先预览轨迹并人工确认参考线方向，再点击填入。船的行驶方向不能证明水流方向。'),
+        'direction_confirmed': False,
+    }
+
+
+def _cell_time(df, index):
+    try:
+        value = df['datetime'].iloc[index]
+        if pd.isna(value):
+            return None
+        return str(value)
+    except Exception:
+        return None
 
 
 def restore_reference(df, config):

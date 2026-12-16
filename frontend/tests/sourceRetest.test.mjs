@@ -174,8 +174,9 @@ async function mount(api,store){
     'export const api=state.api;export const useSessionStore=()=>state.store;'+
     'export default {render:()=>null};')
   const utilsURL=pathToFileURL(project+'/frontend/src/utils/sourceRetest.js').href
+  const labelURL=pathToFileURL(project+'/frontend/src/utils/sourceLabels.js').href
   const code=compiled.replace(/from ['"]([^'"]+)['"]/g,(_m,dep)=>{
-    const target=dep==='vue'?vueURL:dep==='../utils/sourceRetest'?utilsURL:fixture
+    const target=dep==='vue'?vueURL:dep==='../utils/sourceRetest'?utilsURL:dep==='../utils/sourceLabels'?labelURL:fixture
     return 'from '+JSON.stringify(target)
   })
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64')+'#'+key)
@@ -195,8 +196,9 @@ async function mountTemplate(api,store){
     'export const api=state.api;export const useSessionStore=()=>state.store;'+
     'export default {render:()=>null};')
   const utilsURL=pathToFileURL(project+'/frontend/src/utils/sourceRetest.js').href
+  const labelURL=pathToFileURL(project+'/frontend/src/utils/sourceLabels.js').href
   const code=compiled.replace(/from ['"]([^'"]+)['"]/g,(_m,dep)=>{
-    const target=dep==='vue'?vueURL:dep==='../utils/sourceRetest'?utilsURL:fixture
+    const target=dep==='vue'?vueURL:dep==='../utils/sourceRetest'?utilsURL:dep==='../utils/sourceLabels'?labelURL:fixture
     return 'from '+JSON.stringify(target)
   })
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64')+'#'+key)

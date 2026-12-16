@@ -336,6 +336,8 @@ export const api = {
   cruiseAlignment: (signal) => consistentRead('/river/alignment', {signal, coordinate:true}),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
   cruiseReference: (params, signal) => consistentRead('/river/alignment/reference?'+new URLSearchParams(params), {signal, coordinate:true}),
+  /** 按当前轨迹航段检查推荐可预览的连续单向片段（只读，不写配置）。 @param {string} timezone @param {AbortSignal} [signal] */
+  cruiseSuggestions: (timezone, signal) => consistentRead(`/river/alignment/recommend?timezone=${encodeURIComponent(timezone)}`, {signal, coordinate:true}),
   /** @param {JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
   setCruiseAlignment: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/river/alignment', {method:'POST',body,signal}), signal, onWaiting),

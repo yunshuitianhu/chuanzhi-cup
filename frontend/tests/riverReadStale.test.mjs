@@ -19,7 +19,7 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
 let serial=0
 globalThis.__riverReadMocks={}
 
-async function mount(component,api,store){
+async function mount(component,api,store,props=component==='CruiseAlignment.vue'?{revision:1}:undefined){
   const key='river-read-'+(++serial)
   globalThis.__riverReadMocks[key]={api,store}
   const {descriptor}=parse(await readFile(project+'/frontend/src/components/'+component,'utf8'))
@@ -29,15 +29,17 @@ async function mount(component,api,store){
     'export const api=state.api;'+
     'export const useSessionStore=()=>state.store;'+
     'export const useRoute=()=>({hash:""});'+
+    'export const RouterLink={render:()=>null};'+
     'export const numberText=value=>String(value);'+
     'export const playbackClock=()=>({start(){},stop(){}});'+
     'export const peakTrailFrame=()=>0;'+
+    'export const chartLabelSize=()=>16;'+
     'export default {render:()=>null};')
   const code=compiled.replace(/from ['"]([^'"]+)['"]/g,(_match,dependency)=>
     'from '+JSON.stringify(dependency==='vue'?vueURL:fixture))
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64')+'#'+key)
   Component.render=()=>null
-  const app=renderer.createApp(Component),vm=app.mount({children:[]})
+  const app=renderer.createApp(Component,props),vm=app.mount({children:[]})
   await settle()
   return {state:vm.$.setupState,app,done(){app.unmount();delete globalThis.__riverReadMocks[key]}}
 }
@@ -100,6 +102,62 @@ test('配准迟到旧项目失败在切换后不写入错误提示',async()=>{
     second.resolve({config:null,summary:{matched:0,records:0,excluded:0,notice:'新'}})
     await settle()
     assert.equal(view.state.error,'')
+  }finally{view.done()}
+})
+
+test('污染模拟未完成时阻止配准提交并保留已填内容，完成后可提交',async()=>{
+  const s=store()
+  let saveCalls=0
+  const api={
+    cruiseAudit:async()=>({records:5,first_time:'2026-01-01T00:00:00+00:00'}),
+    cruiseAlignment:async()=>({config:null,summary:{matched:0,records:0,excluded:0,notice:'n'}}),
+    cruiseSuggestions:async()=>({records:5,candidates:[{start:0,end:4,records:5,length_m:100,reason:'ok'}],notice:'n',direction_confirmed:false}),
+    setCruiseAlignment:async()=>{saveCalls++;return {config:{},summary:{matched:2,records:5,excluded:3,notice:'n'}}},
+  }
+  const view=await mount('CruiseAlignment.vue',api,s,{revision:null,modelBusy:false})
+  try{
+    await settle()
+    assert.equal(view.state.pollutionMissing,true)
+    assert.equal(view.state.suggestedSegments.length,1)
+    view.state.path='[[0,0],[0,1]]';view.state.note='受控参考线';view.state.origin='2026-01-01T00:00:00+00:00';view.state.confirmed=true
+    await view.state.run()
+    assert.equal(saveCalls,0)
+    assert.equal(view.state.path,'[[0,0],[0,1]]')
+    view.done()
+    const ready=await mount('CruiseAlignment.vue',api,s,{revision:{'峰值浓度_mgL':1},modelBusy:false})
+    try{
+      await settle()
+      assert.equal(ready.state.pollutionMissing,false)
+      ready.state.path='[[0,0],[0,1]]';ready.state.note='受控参考线';ready.state.origin='2026-01-01T00:00:00+00:00';ready.state.confirmed=true
+      await ready.state.run()
+      assert.equal(saveCalls,1)
+    }finally{ready.done()}
+  }finally{try{view.done()}catch{}}
+})
+
+test('推荐片段预览只读，点击人工确认才填入起止且保持船行方向',async()=>{
+  const s=store()
+  const previews=[]
+  const api={
+    cruiseAudit:async()=>({records:9,first_time:'2026-01-01T00:00:00+00:00'}),
+    cruiseAlignment:async()=>({config:null,summary:{matched:0,records:0,excluded:0,notice:'n'}}),
+    cruiseSuggestions:async()=>({records:9,candidates:[{start:2,end:6,records:5,length_m:120,reason:'通过检查'}],notice:'n',direction_confirmed:false}),
+    cruiseReference:async params=>{previews.push(params);return {reference_path:[[30,120],[30.001,120]],notice:'非流向'}},
+    setCruiseAlignment:async()=>{throw new Error('不应提交')},
+  }
+  const view=await mount('CruiseAlignment.vue',api,s,{revision:1,modelBusy:false})
+  try{
+    await settle()
+    view.state.start=0;view.state.end=8;view.state.reverse=true
+    const item=view.state.suggestedSegments[0]
+    await view.state.previewSegment(item)
+    assert.deepEqual(previews,[{start:2,end:6,reverse:false}])
+    // 预览不改写表单与确认状态
+    assert.equal(view.state.start,0);assert.equal(view.state.end,8);assert.equal(view.state.reverse,true)
+    assert.equal(view.state.preview.start,2)
+    view.state.usePreview()
+    assert.equal(view.state.start,2);assert.equal(view.state.end,6);assert.equal(view.state.reverse,false)
+    assert.equal(view.state.preview,null)
   }finally{view.done()}
 })
 

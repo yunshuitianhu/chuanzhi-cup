@@ -80,6 +80,20 @@ def alignment_audit(timezone: str = 'Asia/Shanghai', session: Session = Depends(
         raise HTTPException(400, str(exc)) from exc
 
 
+@router.get('/alignment/recommend')
+@locked_read_route
+def alignment_recommend(timezone: str = 'Asia/Shanghai', limit: int = Query(3, ge=1, le=5),
+                          session: Session = Depends(get_session)):
+    """按当前轨迹单向性检查推荐可预览的连续片段；只读，不写配置、不确认流向、不调用外部。"""
+    if session.df is None or session.df.empty:
+        raise HTTPException(400, '请先加载走航数据')
+    from ..playback_reference import suggest_alignment_segments
+    try:
+        return suggest_alignment_segments(session.df, timezone, limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.get('/alignment')
 def get_alignment(limit: int = Query(100, ge=1, le=500), session: Session = Depends(get_session)):
     from ..cruise_alignment import alignment_result

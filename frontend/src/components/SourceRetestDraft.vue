@@ -4,6 +4,7 @@ import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
 import {comparisonRefCurrent,sourceRetestMatches,uuidText} from '../utils/sourceRetest'
 import AskContext from './AskContext.vue'
+import {comparisonStatusText,DISPOSITION_LABELS,CONTROL_ROLE_LABELS,CONTROL_STATUS_LABELS,TASK_STATUS_LABELS,PREDICTED_KEY_LABELS,labelOf} from '../utils/sourceLabels'
 
 const store=useSessionStore()
 const FALLBACK_ADVICE_BOUNDARY='基于当前模型与对照结果的复测建议，不是监测规范要求、不是法定或执法依据。'
@@ -23,9 +24,17 @@ const refCurrent=computed(()=>comparisonRefCurrent(refData.value,currentScope())
 const refStale=computed(()=>!!refData.value&&!refCurrent.value)
 const synthetic=computed(()=>result.value?.synthetic===true||refData.value?.synthetic===true)
 const adviceBoundary=computed(()=>result.value?.advice_boundary||FALLBACK_ADVICE_BOUNDARY)
+function predictedKeyLabel(suggestion,key){
+  const list=Array.isArray(result.value?.hypotheses)?result.value.hypotheses:(Array.isArray(suggestion?.hypotheses)?suggestion.hypotheses:[])
+  const hit=list.find(h=>h&&h.hypothesis_id===key)
+  if(hit)return hit.display_label||hit.label||labelOf(PREDICTED_KEY_LABELS,key)
+  if(key==='zero_load'||key==='baseline'||key==='current_source')return labelOf(PREDICTED_KEY_LABELS,key)
+  return key
+}
 const projectKey=computed(()=>JSON.stringify([store.workspaceRevision,store.projectState.current?.id??null]))
 const revisionKey=computed(()=>JSON.stringify([store.status.analysis_revision??0,store.status.results_revision??0]))
 const comparisonKey=computed(()=>refData.value?.comparison_id??null)
+watch(comparisonKey,(next,prev)=>{if(prev!==undefined&&next!==prev&&refData.value&&refCurrent.value)isolatedNotice.value=''})
 function cloneJson(value){
   return value===null||value===undefined?null:JSON.parse(JSON.stringify(value))
 }
@@ -234,9 +243,9 @@ onBeforeUnmount(()=>{
     <h3>反证分析与复测草稿</h3>
     <p class="lead">接续第2步有效同批对照，仅对阶段B保留假设（含零负荷与并列）列支持、反证与未知项；只有具备同一模型/时间基准的可比时空预测时才给差异选点、相对时段与对照建议。这里是模型建议，不是监测规范要求、不是法定或执法依据。不调用AI、不联网，预览不保存。</p>
     <p v-if="synthetic" class="synthetic-badge" role="note">仿真示例数据：假设、预测与复测草稿仅用于受控演示，不代表现实污染、真实企业或排口；不关联真实企业。</p>
-    <p v-if="!refData" class="hint" role="status">尚无当前项目/数据版本的有效同批对照。请先在简易版第2步选择一个预警点、确认候选与假设并完成同批对照，再在第4步生成复测草稿；不会自动生成时间、点位或来源。</p>
-    <p v-else-if="refStale" class="stale" role="status">原对照已随项目、数据或版本变化失效，旧复测建议不可用；请返回第2步重新确认同批对照。</p>
-    <p v-else class="hint">当前有效对照令牌：{{refData.comparison_id}} · 输入指纹：{{refData.input_fingerprint}} · 状态：{{refData.status}}</p>
+    <p v-if="!refData" class="hint" role="status">尚无当前项目/数据版本的有效同批对照。<template v-if="store.comparisonInvalidated">原对照令牌在刷新或离开页面后已失效（不会复用旧证据，也不会自动计算）；你填写的对照参数已保留在第2步，请返回第2步核对并重新运行同批对照。</template><template v-else>请先在简易版第2步选择一个预警点、确认候选与假设并完成同批对照，再在第4步生成复测草稿；不会自动生成时间、点位或来源。</template></p>
+    <p v-else-if="refStale" class="stale" role="status">原对照已随项目、数据或版本变化失效：旧复测建议不可用，不会复用。请返回第2步重新确认同批对照。</p>
+    <div v-else class="hint"><p><strong>对照有效 · {{comparisonStatusText(refData.status)}}</strong></p><details class="verify"><summary>核对对照令牌与指纹</summary>对照编号：{{refData.comparison_id}} · 输入指纹：{{refData.input_fingerprint}} · 状态原文：{{refData.status}}</details></div>
     <div class="actions">
       <button type="button" class="retest-primary" :disabled="!refCurrent||loading||!!draft||store.switchingProject||store.loading||store.chatRunning" @click="generate">
         {{loading?(waiting?'等待读取完成…':'正在整理反证与复测建议…'):'根据当前有效对照生成复测建议'}}
@@ -253,7 +262,8 @@ onBeforeUnmount(()=>{
     <template v-if="result">
       <p class="boundary">{{result.advice_boundary}}</p>
       <AskContext :selector="{kind:'source_review',stage:'retest',preview_id:result.preview_id}" :disabled="loading||saving||!refCurrent" label="带入 AI 复核复测草稿" />
-      <p class="hint">对照结果：{{result.comparison_summary.status}} / {{result.comparison_summary.outcome}} · {{result.comparison_summary.verdict}}</p>
+      <p class="hint"><strong>对照结论：{{comparisonStatusText(result.comparison_summary.status)}}</strong> · {{result.comparison_summary.verdict}}</p>
+      <details class="verify"><summary>核对对照状态原文</summary>状态 {{result.comparison_summary.status}} · outcome {{result.comparison_summary.outcome}}</details>
       <p class="hint">固定观测 n={{result.comparison_summary.matched}} · 集合摘要 <code>{{result.comparison_summary.matched_set_digest}}</code> · 容限 {{result.comparison_summary.tolerance_mgL}} mg/L（{{result.comparison_summary.tolerance_basis}}） · 预览ID {{result.preview_id}}</p>
       <section class="hypotheses" aria-label="保留假设">
         <h4>保留假设（{{result.hypotheses.length}}）</h4>
@@ -261,7 +271,7 @@ onBeforeUnmount(()=>{
         <article v-for="hypothesis in result.hypotheses" :key="hypothesis.hypothesis_id" class="hypothesis">
           <div class="cand-head">
             <strong>{{hypothesis.display_label}}</strong>
-            <span class="tag">{{hypothesis.disposition}}</span>
+            <span class="tag" :title="hypothesis.disposition">{{labelOf(DISPOSITION_LABELS,hypothesis.disposition)}}</span>
             <span v-if="hypothesis.baseline_retained" class="tag">保留零负荷/无新增源</span>
           </div>
           <p class="hint">RMSE {{fmt(hypothesis.rmse_mgL)}} mg/L · 用户容限内：{{hypothesis.within_user_rmse_threshold?'是':'否'}} · 固定观测 n={{hypothesis.evidence_refs.matched}} · 摘要 <code>{{hypothesis.evidence_refs.matched_set_digest}}</code></p>
@@ -282,11 +292,11 @@ onBeforeUnmount(()=>{
           <p>相对时段：{{suggestion.relative_time.label}} · {{suggestion.relative_time.notice}}</p>
           <p>时间依据：{{suggestion.relative_time.time_basis.notice}}<template v-if="suggestion.relative_time.time_basis.outside_observed_time_window"> {{suggestion.relative_time.time_basis.coverage_notice}}</template></p>
           <p>上游/背景对照：{{suggestion.control.label}}</p>
-          <p class="hint">模型建议性质：{{suggestion.control.role}} · 固定上游点：否 · 固定距离：否 · 状态：{{suggestion.control.status}} · 需现场核实：{{suggestion.control.verification_required.join('；')}}</p>
+          <p class="hint">模型建议性质：{{labelOf(CONTROL_ROLE_LABELS,suggestion.control.role)}} · 固定上游点：否 · 固定距离：否 · 状态：{{labelOf(CONTROL_STATUS_LABELS,suggestion.control.status)}} · 需现场核实：{{suggestion.control.verification_required.join('；')}}</p>
           <p>测什么与怎么测：{{suggestion.measurement_plan}}</p>
           <p>样品类型与依据：{{suggestion.sample_type.model_output}}；{{suggestion.sample_type.field_guidance}}</p>
           <p>模型预期差异（指标 {{suggestion.indicator.label}} / {{suggestion.indicator.unit}}；同时间基准）</p>
-          <ul><li v-for="(value,key) in suggestion.predicted_mgL" :key="key">{{key}}：{{fmt(value)}} {{suggestion.indicator.unit}}（模型预测，非实测）</li></ul>
+          <ul><li v-for="(value,key) in suggestion.predicted_mgL" :key="key" :data-predicted-key="key">{{predictedKeyLabel(suggestion,key)}}：{{fmt(value)}} {{suggestion.indicator.unit}}（模型预测，非实测<template v-if="key!=='zero_load'&&key!=='baseline'&&key!=='current_source'">；原键 {{key}}</template>）</li></ul>
           <p>预测最大差约 {{fmt(suggestion.predicted_spread_mgL)}} {{suggestion.indicator.unit}}（模型相对差异，无统一阈值，不代表概率/显著性/“一定会检出”）。</p>
           <p>条件式解读：</p><ul><li v-for="(item,index) in suggestion.interpretation" :key="'i'+index">{{item.pattern}} → {{item.effect}}</li></ul>
           <p>各保留假设的削弱条件：</p><ul><li v-for="item in suggestion.weakening" :key="item.hypothesis_id">{{item.label}}（预测 {{fmt(item.predicted_mgL)}} {{suggestion.indicator.unit}}）：{{item.condition}}</li></ul>
@@ -327,7 +337,7 @@ onBeforeUnmount(()=>{
         <label v-for="(text,key) in labels" :key="key"><input v-model="draft.retest.indicators" type="checkbox" :value="key" :disabled="saving" @change="markDraftInput" />{{text}}</label>
       </div>
       <label>复测计划<textarea v-model="draft.retest.plan" maxlength="3000" rows="3" :disabled="saving" @input="markDraftInput" /></label>
-      <p class="hint">新任务保持 status=open，不含实际复测时间、结果或复核结论；实际复测时间须未来由用户填带时区时间，不能把历史观测时刻当未来计划。保存仅新建任务，不覆盖下方既有草稿/任务。</p>
+      <p class="hint">新任务保存为“{{labelOf(TASK_STATUS_LABELS,'open')}}”，不含实际复测时间、结果或复核结论；实际复测时间须未来由用户填带时区时间，不能把历史观测时刻当未来计划。保存仅新建任务，不覆盖下方既有草稿/任务。</p>
       <label class="check"><input type="checkbox" v-model="saveConfirm" :disabled="saving||draftStale||!refCurrent" @change="onConfirmChange" />我已核对草稿来源、支持/反证/未知项与相对时段；明确确认保存为新的待排查任务，不覆盖已有草稿/任务；模型建议不是监测规范要求、不是法定或执法依据。</label>
       <div class="actions">
         <button v-if="draftStale&&refCurrent" type="button" class="retest-primary" :disabled="loading||saving||store.switchingProject||store.loading||store.chatRunning" @click="recoverStaleDraft">放弃过期草稿并重新生成</button>

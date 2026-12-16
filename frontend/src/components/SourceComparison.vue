@@ -1,5 +1,5 @@
 <script setup>
-import {computed,nextTick,onBeforeUnmount,reactive,ref,watch} from 'vue'
+import {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
 import {RouterLink} from 'vue-router'
 import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
@@ -7,6 +7,8 @@ import {candidateEligibility,comparisonMatches} from '../utils/sourceComparison'
 import {isSyntheticStatus} from '../utils/sourceCandidates'
 import ScenarioResults from './ScenarioResults.vue'
 import AskContext from './AskContext.vue'
+import {comparisonHeadline,comparisonStatusText,matchedSummary} from '../utils/sourceLabels'
+import {loadComparisonInputs,saveComparisonInputs,clearComparisonInputs} from '../utils/comparisonDraft'
 
 const props=defineProps({
   preview:{type:Object,required:true},
@@ -91,7 +93,7 @@ const errors=computed(()=>{
   const out={}
   if(!parsedReference.value.valid)out.referencePath=parsedReference.value.error
   if(!form.referenceNote.trim())out.referenceNote='请填写参考线来源与核对说明（流向依据）'
-  if(!form.modelOrigin.trim())out.modelOrigin='请填写模拟 T=0 的绝对时间（须含时区偏移）'
+  if(!form.modelOrigin.trim())out.modelOrigin='请填写模拟开始时间（模型计时起点，须含时区偏移）'
   else if(!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(form.modelOrigin.trim()))
     out.modelOrigin='时间须含完整日期和时区偏移，例如 2026-10-24T09:00:00+08:00'
   if(!form.monitoringTimezone.trim())out.monitoringTimezone='请填写IANA监测时区，例如 Asia/Shanghai'
@@ -171,6 +173,7 @@ function invalidate(message=true){
   const wasActive=!!result.value||submitting.value||activeRequest
   if(result.value?.comparison_id)store.clearSourceComparison(result.value.comparison_id)
   else if(store.sourceComparison)store.clearSourceComparison(store.sourceComparison.comparison_id)
+  clearComparisonInputs(inputStorage())
   requestToken++;controller?.abort();controller=null;submitting.value=false;activeRequest=false;waiting.value=false
   result.value=null;error.value=''
   if(wasActive&&message)stale.value=true
@@ -196,7 +199,7 @@ watch(()=>form.referencePathText,(next,prev)=>{
 },{flush:'sync'})
 const scopeKey=computed(()=>JSON.stringify([store.workspaceRevision,store.projectState.current?.id??null,
   store.status.analysis_revision??0,store.status.results_revision??0]))
-watch(scopeKey,(next,prev)=>{if(prev===undefined||next===prev)return;invalidate(true)})
+watch(scopeKey,(next,prev)=>{if(prev===undefined||next===prev)return;invalidate(true);recoveryNotice.value=null;clearOnUnmount=false})
 function currentCsv(){return (props.candidatesCsv||'').trim()}
 function selectedPayload(){
   return candidateRows.value.filter(row=>row.selected).map(row=>{
@@ -291,6 +294,8 @@ async function run(){
     }
     result.value=data
     store.rememberSourceComparison(data)
+    saveComparisonInputs(inputStorage(),captured.scopeKey,resultInputs())
+    clearOnUnmount=true
   }catch(e){
     if(token===requestToken&&captured.current()&&e.name!=='AbortError')
       error.value=e.message||'同批对照未完成，请核对输入后重试；已填写内容均保留。'
@@ -335,13 +340,61 @@ function idsText(ids){return Array.isArray(ids)&&ids.length?ids.join(', '):'无'
 function flagText(counts){
   return Object.entries(counts||{}).map(([key,value])=>`${key}：${value}`).join('；')
 }
-onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
+const ID_PREVIEW=24
+const recordQuery=ref(''),showAllIds=ref(false),recoveryNotice=ref(null)
+const matchedIds=computed(()=>Array.isArray(result.value?.evidence?.matched_record_ids)?result.value.evidence.matched_record_ids:[])
+const filteredRecordIds=computed(()=>{const q=recordQuery.value.trim();return q?matchedIds.value.filter(id=>String(id).includes(q)):matchedIds.value})
+const visibleRecordIds=computed(()=>recordQuery.value.trim()||showAllIds.value?filteredRecordIds.value:filteredRecordIds.value.slice(0,ID_PREVIEW))
+function inputStorage(){try{return globalThis.sessionStorage}catch(e){return null}}
+function resultInputs(){return {
+  candidates:candidateRows.value.filter(row=>row.selected).map(row=>({id:row.candidate_id,chainage:row.chainage,edited:row.chainageEdited})),
+  referencePathText:form.referencePathText,referenceNote:form.referenceNote,modelOrigin:form.modelOrigin,
+  monitoringTimezone:form.monitoringTimezone,timeOffsetSeconds:form.timeOffsetSeconds,loadKg:form.loadKg,
+  sourceStartH:form.sourceStartH,durationMin:form.durationMin,toleranceMgL:form.toleranceMgL,
+  toleranceBasis:form.toleranceBasis,deltaToleranceMgL:form.deltaToleranceMgL,absoluteFitBasis:form.absoluteFitBasis,
+}}
+function draftInputs(){const candidates=candidateRows.value.filter(row=>row.selected).map(row=>({id:row.candidate_id,chainage:row.chainage,edited:row.chainageEdited}))
+  if(!candidates.length&&form.toleranceMgL===''&&!form.toleranceBasis.trim())return null
+  return {...resultInputs(),candidates}}
+/** 刷新/离开后草稿只在 sessionStorage 保存“输入”；令牌、结果、确认勾选永不恢复，也不会自动提交。 */
+function restoreDraftInputs(){
+  const saved=recoveryNotice.value?.saved
+  if(!saved||store.switchingProject)return
+  const byId=new Map((saved.candidates||[]).map(c=>[c.id,c]))
+  for(const row of candidateRows.value){
+    const hit=byId.get(row.candidate_id)
+    if(hit&&row.eligibility.eligible&&selectedCount.value<3){row.selected=true;row.chainage=String(hit.chainage??'');row.chainageEdited=hit.edited===true}
+  }
+  for(const key of ['referencePathText','referenceNote','modelOrigin','monitoringTimezone','timeOffsetSeconds','loadKg','sourceStartH','durationMin','toleranceMgL','toleranceBasis','deltaToleranceMgL','absoluteFitBasis']){
+    if(typeof saved[key]==='string')form[key]=saved[key]
+  }
+  form.confirmed=false
+  recoveryNotice.value=null
+}
+function dismissRecovery(){clearComparisonInputs(inputStorage());recoveryNotice.value=null}
+let clearOnUnmount=false
+onMounted(()=>{
+  const saved=loadComparisonInputs(inputStorage(),scopeKey.value)
+  if(saved&&!store.sourceComparison){
+    recoveryNotice.value={title:'已恢复上次填写的对照参数（未运行）。',
+      text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；请核对参数与候选，重新勾选确认后再运行。',saved}
+  }
+})
+watch(draftInputs,value=>{if(!result.value&&!submitting.value)saveComparisonInputs(inputStorage(),scopeKey.value,value)}, {deep:true})
+watch(result,value=>{recordQuery.value='';showAllIds.value=false;if(value)recoveryNotice.value=null})
+onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
+  if(!result.value&&store.sourceComparison==null&&!clearOnUnmount)saveComparisonInputs(inputStorage(),scopeKey.value,draftInputs())})
 </script>
 <template>
   <section id="source-comparison" class="source-comparison" aria-label="确认后同批情景对照">
     <h3>确认后自动情景对照</h3>
-    <p class="lead">核对并可编辑候选、参考线/流向、时间时区、负荷假设与容限；只有明确确认后才会在服务端复用当前模型，对同一批已配准观测比较零负荷、当前源和所选候选。不调用 AI、不保存项目、不修改当前模型。</p>
+    <details class="lead-details"><summary>这一步做什么、会改动什么</summary><p class="lead">核对并可编辑候选、参考线/流向、时间时区、负荷假设与容限；只有明确确认后才会在服务端复用当前模型，对同一批已配准观测比较零负荷、当前源和所选候选。不调用 AI、不保存项目、不修改当前模型。</p></details>
     <p v-if="synthetic" class="synthetic-badge" role="note">仿真示例数据：候选为受控仿真测试位置，不代表真实企业、排口、责任或概率；不调用外部查询。</p>
+    <div v-if="recoveryNotice" class="recovery" role="status">
+      <p><strong>{{recoveryNotice.title}}</strong> {{recoveryNotice.text}}</p>
+      <button type="button" class="mini rerun-from-draft" @click="restoreDraftInputs">恢复上次填写的参数继续核对</button>
+      <button type="button" class="mini" @click="dismissRecovery">不再提示</button>
+    </div>
     <section v-if="prerequisites.length" class="missing" aria-label="对照前置条件">
       <h4>仍缺少的前置条件</h4>
       <ul><li v-for="item in prerequisites" :key="item.code">
@@ -355,20 +408,20 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
 
     <fieldset class="group" aria-label="可对照候选">
       <legend>候选（最多3个；未核实线索/待核实候选不自动纳入）</legend>
-      <p class="hint">候选来自阶段A清单并由服务端按候选ID核验；默认不自动勾选。可直接修改模型对照桩号，但支流/未确认/已排除候选不能绕过核验。</p>
+      <p class="hint">候选来自上方候选清单并由服务端按候选编号核验；默认不自动勾选。可直接修改各候选的排放位置（沿参考线，m），但支流/未确认/已排除候选不能绕过核验。</p>
       <article v-for="row in candidateRows" :key="row.candidate_id" class="candidate-row" :data-eligible="row.eligibility.eligible">
         <label class="check">
           <input type="checkbox" :checked="row.selected" :disabled="!row.eligibility.eligible||(!row.selected&&selectedCount>=3)"
             :data-candidate-id="row.candidate_id" @change="toggleCandidate(row,$event)" />
           <span><strong>{{row.name}}</strong> · {{row.source_kind_label}}</span>
         </label>
-        <span class="meta">阶段A参考线投影 {{fmt(row.projectedChainage,6)}} m · 距参考线 {{fmt(row.distance,3)}} m · 来源：{{row.source}}</span>
-        <span v-if="row.needsReprojection" class="warning">该候选旧投影/手动桩号已失效，将由服务端按当前参考线重新投影；如需人工假设桩号请直接填写。</span>
-        <span v-else-if="!row.chainageEdited&&row.eligibility.eligible" class="hint">未手动修改时，提交将省略桩号并由服务端按当前参考线重投影；直接填写则作为显式人工编辑桩号。</span>
+        <span class="meta">沿参考线的自动换算位置 {{fmt(row.projectedChainage,6)}} m · 距参考线 {{fmt(row.distance,3)}} m · 来源：{{row.source}}</span>
+        <span v-if="row.needsReprojection" class="warning">该候选旧的换算位置/手动填写位置已失效，将由服务端按当前参考线重新换算；如需人工假设位置请直接填写。</span>
+        <span v-else-if="!row.chainageEdited&&row.eligibility.eligible" class="hint">未手动修改时，提交将省略该位置并由服务端按当前参考线换算；直接填写则作为显式人工编辑位置。</span>
         <span v-if="!row.eligibility.eligible" class="warning">不可自动纳入：{{row.eligibility.reason}}</span>
-        <label v-if="row.eligibility.eligible" class="inline-field">模型对照桩号 m（留空=服务端重投影）
+        <label v-if="row.eligibility.eligible" class="inline-field">本候选排放位置（沿参考线，m；留空由服务端按当前参考线换算）
           <input :id="'cmp-candidate-'+row.candidate_id" type="number" step="any" min="0" v-model="row.chainage"
-            :disabled="submitting" aria-label="候选对照桩号" placeholder="留空则由服务端按当前参考线重投影"
+            :disabled="submitting" aria-label="本候选排放位置（m）" placeholder="留空则由服务端按当前参考线换算"
             @input="onChainageInput(row, $event.target.value)" />
         </label>
         <p v-if="row.selected&&attempted&&errors['candidate:'+row.candidate_id]" role="alert" class="field-error">
@@ -381,7 +434,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
 
     <fieldset class="group" aria-label="参考线与时间时区流向">
       <legend>参考线、流向与时间时区（仅本次对照使用，不覆盖已保存配置）</legend>
-      <label>参考线 JSON（WGS84 [纬度,经度]，列表首点→末点即上游→下游）
+      <label>参考线（坐标对列表，WGS84 [纬度,经度]；首点→末点即上游→下游）
         <textarea id="cmp-reference-path" v-model="form.referencePathText" rows="3" :disabled="submitting" @blur="attempted=true" />
       </label>
       <p class="hint">当前流向假设：参考线列表首点→末点（上游→下游）。如需反向，可点击下方按钮或编辑坐标顺序；船行方向与自动预览航段不作为流向。</p>
@@ -392,10 +445,10 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
       </label>
       <p v-if="attempted&&errors.referenceNote" role="alert" class="field-error">{{errors.referenceNote}}</p>
       <div class="fields">
-        <label>模拟 T=0 的绝对时间（含时区偏移）
+        <label>模拟开始时间（模型计时起点，含时区偏移）
           <input id="cmp-model-origin" v-model="form.modelOrigin" :disabled="submitting" placeholder="2026-10-24T09:00:00+08:00" @blur="attempted=true" />
         </label>
-        <label>监测记录时区（IANA）
+        <label>监测记录时区（如 Asia/Shanghai）
           <input id="cmp-timezone" v-model="form.monitoringTimezone" :disabled="submitting" placeholder="Asia/Shanghai" @blur="attempted=true" />
         </label>
         <label>仪器时钟修正 秒
@@ -410,7 +463,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
     <fieldset class="group" aria-label="负荷时间假设与容限">
       <legend>负荷/时段假设与容限（仅本次参数快照；有源情景共用同一假设，当前源按同一假设重算）</legend>
       <dl class="snapshot">
-        <div><dt>当前模型源桩号</dt><dd>{{fmt(wqSource.chainage_m,6)}} m</dd></div>
+        <div><dt>当前模型源位置（沿参考线，m）</dt><dd>{{fmt(wqSource.chainage_m,6)}} m</dd></div>
         <div><dt>指标 / 组分</dt><dd>{{reference.constituent==='do'?'溶解氧':'氨氮'}} / {{wqSource.pollutant_type||'—'}}</dd></div>
         <div><dt>模型模拟时长</dt><dd>{{simulationHours}} h</dd></div>
         <div><dt>模型水质网格</dt><dd>{{modelRange?`${fmt(modelRange[0],6)}–${fmt(modelRange[1],6)} m`:'—'}}</dd></div>
@@ -419,7 +472,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <label>负荷假设（kg）
           <input id="cmp-load" v-model="form.loadKg" type="number" step="any" min="0" :disabled="submitting" @blur="attempted=true" />
         </label>
-        <label>排放开始（h，相对模拟 T=0）
+        <label>排放开始（h，相对模拟开始时间）
           <input id="cmp-source-start" v-model="form.sourceStartH" type="number" step="any" min="0" :disabled="submitting" @blur="attempted=true" />
         </label>
         <label>排放持续（min）
@@ -430,11 +483,11 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
       <p v-if="attempted&&errors.sourceStartH" role="alert" class="field-error">{{errors.sourceStartH}}</p>
       <p v-if="attempted&&errors.durationMin" role="alert" class="field-error">{{errors.durationMin}}</p>
       <div class="fields">
-        <label>RMSE 容限（mg/L，运行前确定）
+        <label>可接受的平均误差上限（RMSE，mg/L，运行前确定）
           <input id="cmp-tolerance" v-model="form.toleranceMgL" type="number" step="any" min="0" :disabled="submitting" @blur="attempted=true" />
         </label>
-        <label>ΔRMSE 判别容限（mg/L，可选）
-          <input id="cmp-delta-tolerance" v-model="form.deltaToleranceMgL" type="number" step="any" min="0" :disabled="submitting" placeholder="留空时仅报告ΔRMSE；不自动生成" @blur="attempted=true" />
+        <label>区分两情景所需的平均误差差（ΔRMSE，mg/L，可选）
+          <input id="cmp-delta-tolerance" v-model="form.deltaToleranceMgL" type="number" step="any" min="0" :disabled="submitting" placeholder="留空时只报告 ΔRMSE，不自动生成" @blur="attempted=true" />
         </label>
       </div>
       <label>容限依据（必填：如何运行前确定；系统不提供统一数值阈值）
@@ -472,24 +525,35 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
 
     <template v-if="result">
       <section class="result" aria-label="同批对照结果">
-        <h4>同批对照结果 <span class="tag">{{result.status}}</span></h4>
         <p class="synthetic-badge" v-if="result.synthetic">{{result.synthetic_notice}}</p>
-        <p class="conclusion" role="status"><strong>{{result.conclusion}}</strong></p>
-        <p class="hint">服务端判定：{{result.verdict}}</p>
-        <p><button type="button" class="mini goto-retest" @click="store.requestSimpleStep(3)">到第4步编辑复测草稿 →</button></p>
-        <AskContext :selector="{kind:'source_review',stage:'comparison',comparison_id:result.comparison_id}" :disabled="submitting" label="带入 AI 复核" />
+        <h4>同批对照结果 <span class="tag">{{comparisonStatusText(result.status)}}</span></h4>
+        <p class="conclusion outcome-headline" role="status"><strong>{{comparisonHeadline(result)}}</strong></p>
+        <p class="conclusion matched-line"><strong>{{matchedSummary(result)}}</strong>（固定观测 n={{result.evidence?.matched}} / 总记录 {{result.evidence?.records}}）</p>
+        <p v-if="result.status==='ambiguous'&&result.relative_groups?.length" class="group-line">容限内不可区分情景：<span v-for="group in result.relative_groups" :key="group.group_id" class="reason">组{{group.group_id}}「{{group.labels.join('、')}}」RMSE差 {{fmt(group.rmse_spread_mgL)}} mg/L{{group.tied?'（组内并列）':''}}；</span></p>
+        <div class="next-actions"><button type="button" class="mini goto-retest" @click="store.requestSimpleStep(3)">下一步：到第4步编辑复测草稿 →</button></div>
+        <p><button type="button" class="mini" @click="store.requestSimpleStep(1)">返回第2步核对预警点与候选</button> <AskContext :selector="{kind:'source_review',stage:'comparison',comparison_id:result.comparison_id}" :disabled="submitting" label="带入 AI 复核" /></p>
         <p v-if="result.precondition" class="warning">{{result.precondition.notice}}（{{result.precondition.message}}）</p>
+        <p class="hint">容限 {{result.tolerance?.mgL}} mg/L（{{result.tolerance?.basis}}）· 绝对拟合质量：{{result.tolerance?.absolute_fit_quality?.notice}}</p>
+        <details class="verify" aria-label="核对结论与提交" open><summary>结论与判断依据（可展开核对原文）</summary>
+        <p class="hint">结论：{{result.conclusion}}</p>
+        <p class="hint">服务端判定原文：{{result.verdict}}</p>
         <p class="hint">基线：{{result.tolerance?.baseline_definition}}</p>
-        <p class="hint">容限：{{result.tolerance?.mgL}} mg/L（{{result.tolerance?.basis}}）· 绝对拟合质量：{{result.tolerance?.absolute_fit_quality?.notice}}</p>
         <p class="hint">{{result.tolerance?.relative_error_difference?.notice}}</p>
-        <p class="hint">ΔRMSE 容限：{{result.tolerance?.relative_error_difference?.delta_tolerance_mgL ?? '未单独指定（仅报告ΔRMSE）'}} · 相对并列规则：{{result.grouping_rule_label || result.grouping_rule}}</p>
+        <p class="hint">相对误差差（ΔRMSE）容限：{{result.tolerance?.relative_error_difference?.delta_tolerance_mgL ?? '未单独指定（只报告 ΔRMSE：两情景平均误差之差）'}} · 相对并列规则：{{result.grouping_rule_label || result.grouping_rule}}</p>
         <p v-if="result.relative_groups?.length" class="hint">相对并列分组：
           <span v-for="group in result.relative_groups" :key="group.group_id" class="reason">组{{group.group_id}}「{{group.labels.join('、')}}」RMSE差 {{fmt(group.rmse_spread_mgL)}} mg/L{{group.tied?'（组内并列）':''}}；</span>
         </p>
-        <section class="evidence" aria-label="固定观测集合与剔除原因">
-          <h4>固定观测集合、绝对误差与覆盖</h4>
+        </details>
+        <ScenarioResults v-if="result.scenarios?.length" :data="result" />
+        <details class="evidence verify" aria-label="核对原始证据">
+          <summary>核对原始证据（匹配记录编号、剔除、令牌与指纹）</summary>
           <p>匹配数 n = <strong>{{result.evidence?.matched}}</strong> / 总记录 {{result.evidence?.records}} · 剔除 {{result.evidence?.excluded}} · 指标 {{result.evidence?.metric}}（mg/L） · 固定观测集合摘要 <code>{{result.evidence?.matched_set_digest}}</code></p>
-          <p>匹配记录标识：<span class="ids">{{idsText(result.evidence?.matched_record_ids)}}</span></p>
+          <p v-if="recordQuery.trim()">查找记录编号命中 {{filteredRecordIds.length}} 条</p>
+          <label class="record-search">按记录编号查找<input v-model="recordQuery" inputmode="search" placeholder="输入编号，如 720" aria-label="按记录编号查找" /></label>
+          <p v-if="matchedIds.length">匹配记录编号（共 {{matchedIds.length}} 条，显示{{showAllIds?'全部':'前 '+ID_PREVIEW+' 条'}}）：<span class="ids">{{idsText(visibleRecordIds)}}</span>
+            <button v-if="matchedIds.length>ID_PREVIEW&&!recordQuery.trim()" type="button" class="mini" @click="showAllIds=!showAllIds">{{showAllIds?'收起编号':'展开全部 '+matchedIds.length+' 条'}}</button>
+          </p>
+          <p v-else>匹配记录标识：<span class="ids">{{idsText(result.evidence?.matched_record_ids)}}</span></p>
           <p v-if="result.evidence?.excluded_reasons?.length">剔除原因：
             <span v-for="reason in result.evidence.excluded_reasons" :key="reason.status" class="reason">{{reason.label}}（{{reason.status}}）：{{reason.count}}；</span>
           </p>
@@ -500,25 +564,33 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
           <p v-if="result.evidence?.comparison_metrics">当前源有效假设指标：RMSE {{fmt(result.evidence.comparison_metrics.rmse_mgL)}} mg/L · MAE {{fmt(result.evidence.comparison_metrics.mae_mgL)}} mg/L · 偏差 {{fmt(result.evidence.comparison_metrics.bias_mgL)}} mg/L（{{result.evidence.comparison_metrics.notice}}）</p>
           <p>质控与有效性：{{flagText(result.quality_control?.matched_flag_counts)}} · 质控复核记录 [{{idsText(result.quality_control?.matched_review_record_ids)}}]</p>
           <p class="hint">{{result.quality_control?.notice}}</p>
-        </section>
-        <ScenarioResults v-if="result.scenarios?.length" :data="result" />
-        <section class="assumptions" aria-label="确认参数快照">
-          <h4>本次确认参数快照</h4>
+        </details>
+        <details class="assumptions verify" aria-label="确认参数快照">
+          <summary>本次确认参数快照（令牌、指纹与技术字段）</summary>
           <p>负荷 {{result.assumptions?.load_kg}} kg（原 {{result.assumptions?.original_load_kg}}，{{result.assumptions?.load_edited?'已编辑':'沿用'}}）· 排放开始 {{result.assumptions?.source_start_h}} h · 持续 {{result.assumptions?.duration_min}} min · 模拟时长 {{result.assumptions?.simulation_hours}} h</p>
           <p>参考线/流向：{{result.reference?.direction_basis}} · 来源说明：{{result.reference?.reference_note}} · {{result.reference?.alignment_source==='request_override'?'本次编辑快照（未覆盖已保存配置）':'沿用已保存配置'}}</p>
-          <p>时间：T=0 {{result.reference?.model_origin}} · 时区 {{result.reference?.monitoring_timezone}} · 时钟修正 {{result.reference?.time_offset_s}} s · {{result.assumptions?.time?.notice}}</p>
+          <p>时间：模拟开始时间 {{result.reference?.model_origin}} · 时区 {{result.reference?.monitoring_timezone}} · 时钟修正 {{result.reference?.time_offset_s}} s · {{result.assumptions?.time?.notice}}</p>
           <p>容限依据：{{result.assumptions?.tolerance_basis}} · 绝对拟合依据：{{result.assumptions?.absolute_fit_basis || '未提供（仅相对结果）'}}</p>
           <p>候选：<span v-for="candidate in result.assumptions?.candidates||[]" :key="candidate.candidate_id" class="reason">{{candidate.name}}（{{candidate.source_kind_label}}）投影 {{fmt(candidate.projected_chainage_m,6)}} m → 对照桩号 {{fmt(candidate.requested_chainage_m,6)}} m{{candidate.position_edited?'（已编辑）':''}}；</span></p>
           <p class="hint">对照令牌 {{result.comparison_id}} · 输入指纹 <code>{{result.scope?.input_fingerprint}}</code> · 模型条件摘要 <code>{{result.model_conditions?.digest}}</code></p>
           <p class="hint">未修改当前模型/项目，未调用聊天或外部网络（{{result.side_effects?.model_modified===false&&result.side_effects?.project_saved===false&&result.side_effects?.chat_called===false?'已核验':'见服务端记录'}}）。</p>
           <ul><li v-for="(line,index) in result.notices||[]" :key="index">{{line}}</li></ul>
-        </section>
+        </details>
       </section>
     </template>
   </section>
 </template>
 <style scoped>
 .source-comparison{border:1px solid var(--c-border);border-radius:10px;padding:16px;margin:18px 0;background:var(--c-surface-2);line-height:1.75}
+.lead-details summary{cursor:pointer;color:var(--c-sub);font-size:var(--font-label);min-height:32px;line-height:1.8}
+.recovery{border:1px solid #c99f54;background:var(--c-surface);border-radius:8px;padding:10px 12px;margin:10px 0}
+.outcome-headline{font-size:var(--font-content);line-height:1.6}
+.matched-line{color:var(--c-ink)}
+.group-line{color:var(--c-ink)}
+.next-actions{margin:10px 0}
+.next-actions .goto-retest{background:var(--c-accent);color:#10242b;border-color:var(--c-accent);font-weight:600;padding:9px 14px;font-size:var(--font-control)}
+.verify>summary{cursor:pointer;color:var(--c-ink);font-weight:600;min-height:34px;line-height:1.8}
+.record-search{max-width:280px}
 h3{margin:0 0 8px;font-size:var(--font-content)}h4{margin:12px 0 8px;font-size:var(--font-body)}
 p{margin:7px 0;color:var(--c-sub)}.lead,.hint{color:var(--c-sub);font-size:var(--font-label)}
 .synthetic-badge{border-left:3px solid var(--c-accent);padding:8px 12px;background:var(--c-surface);color:var(--c-ink);font-weight:600}
