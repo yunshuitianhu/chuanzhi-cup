@@ -1018,6 +1018,15 @@ class SourceReviewStageDTests(unittest.TestCase):
             validate_citations(r3, {})
         r4 = '本轮没有在该批次匹配到可引用片段，不能给出证据ID引用；建议补充资料后重新检索。'
         self.assertEqual(validate_citations(r4, {}), set())
+        # 通用方法学词/线索说明不得被实体词表误拦（复审回归）。
+        for text in (
+            '零负荷保留；候选位于上游，采样须避开排污口、死水区和回水区。',
+            '零负荷保留；周边企业资料仅作人工线索，不参与模型计算。',
+            '零负荷保留；采样时避开排污口正上方和工厂排水口附近。',
+        ):
+            guard = guard_answer(snapshot, text)
+            self.assertTrue(guard['allowed'], (text, guard['violations']))
+            self.assertEqual(guard['answer'], text)
 
     def test_hardening_review_citations_checked_before_visibility_history_cancel_and_tools(self):
         b = self.prepare_b(tolerance=100.)
