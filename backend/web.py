@@ -14,24 +14,23 @@ from .main import app as api_app
 
 def _asset_snapshot(dist):
     """只读启动产物；运行中的构建不会删除已打开页面所需的懒加载资源。"""
+    from scripts.frontend_build import inspect_frontend
+    dist = Path(dist)
     index = dist / 'index.html'
     asset_root = (dist / 'assets').resolve()
-    if not index.is_file() or not asset_root.is_dir():
-        raise RuntimeError('缺少前端构建产物，请在frontend目录执行 npm ci 和 npm run build。')
     try:
-        html = index.read_bytes()
+        info = inspect_frontend(dist)
+        html = info['index']
         assets = {}
-        for path in asset_root.rglob('*'):
-            if not path.is_file():
-                continue
-            if not path.resolve().is_relative_to(asset_root):
+        for relative in info['closure_files']:
+            name = relative[len('assets/'):]
+            target = (dist / relative).resolve()
+            if not target.is_relative_to(asset_root) or not target.is_file():
                 raise ValueError('资源路径超出构建目录')
-            name = path.relative_to(asset_root).as_posix()
-            content = path.read_bytes()
+            content = target.read_bytes()
             assets[name] = (content, mimetypes.guess_type(name)[0] or 'application/octet-stream',
                 '"' + sha256(content).hexdigest() + '"')
-        links = re.findall(r"(?:src|href)=[\"'](/assets/[^\"']+)[\"']", html.decode('utf-8'))
-        if any(link[len('/assets/'):] not in assets for link in links) or index.read_bytes() != html:
+        if index.read_bytes() != html:
             raise ValueError('构建资源正在更新或不完整')
     except (OSError, UnicodeError, ValueError) as exc:
         raise RuntimeError('前端构建正在变化或资源不完整，请等构建完成后再启动服务。') from exc

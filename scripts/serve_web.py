@@ -22,29 +22,8 @@ if str(ROOT) not in sys.path:
 
 
 def check_frontend(dist: Path) -> None:
-    index = dist / 'index.html'
-    if not index.is_file() or not (dist / 'assets').is_dir():
-        raise RuntimeError('缺少前端构建：请在frontend目录执行 npm ci，再执行 npm run build。')
-    assets = re.findall(r'''(?:src|href)=["'](/assets/[^"']+)["']''', index.read_text(encoding='utf-8'))
-    if not assets:
-        raise RuntimeError('前端index.html没有构建资源引用，请重新执行 npm run build。')
-    for asset in assets:
-        target = (dist / asset.lstrip('/')).resolve()
-        if not target.is_relative_to(dist.resolve()) or not target.is_file():
-            raise RuntimeError('前端构建资源不完整，请重新执行 npm run build。')
-    try:
-        manifest = json.loads((dist / '.vite' / 'manifest.json').read_text(encoding='utf-8'))
-        if not isinstance(manifest, dict) or not manifest:
-            raise ValueError()
-        for entry in manifest.values():
-            for name in [entry['file'], *entry.get('css', []), *entry.get('assets', [])]:
-                target = (dist / name).resolve()
-                if not target.is_relative_to(dist.resolve()) or not target.is_file():
-                    raise ValueError()
-            if any(key not in manifest for key in [*entry.get('imports', []), *entry.get('dynamicImports', [])]):
-                raise ValueError()
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        raise RuntimeError('前端构建清单缺失或资源不完整，请重新执行 npm run build。') from exc
+    from scripts.frontend_build import inspect_frontend
+    inspect_frontend(Path(dist))
 
 
 def bind_port(port: int, *, auto_port: bool = False) -> socket.socket:

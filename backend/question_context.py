@@ -453,6 +453,7 @@ def create_context(session,payload):
         'source_url':selected.get('path', '/tech' if payload.kind=='rag_excerpt' else '/charts')+'?context_id='+ident+'#'+selected['anchor'],
         'data_identity':session.data_identity}
     if 'excerpt' in selected: card['excerpt']=selected['excerpt']
+    if 'excerpt_truncated' in selected: card['excerpt_truncated']=bool(selected['excerpt_truncated'])
     card=_safe(card)
     entry={'public':card,'payload':_safe({'kind':payload.kind,'selection':selected['selection'],
         'data_identity':session.data_identity,**selected['payload']}),'catalog':selected.get('catalog',{})}

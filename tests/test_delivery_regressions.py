@@ -15,8 +15,9 @@ from backend.main import app as api_app
 from backend.session import STORE
 from backend.web import create_app
 from scripts.serve_web import bind_port, check_frontend
-from scripts.package_delivery import write_bundle, worktree_problems
-from scripts.verify_delivery import fingerprint
+from scripts.package_delivery import source_allowed, write_bundle, worktree_problems
+from scripts.frontend_build import frontend_build_details, inspect_frontend
+from scripts.verify_delivery import fingerprint, verify_package
 
 
 class DeliveryTests(unittest.TestCase):
@@ -29,7 +30,13 @@ class DeliveryTests(unittest.TestCase):
         (self.dist / 'index.html').write_text('<html><script src="/assets/app-abcd.js"></script></html>', encoding='utf-8')
         (self.dist / '.vite').mkdir()
         (self.dist / '.vite' / 'manifest.json').write_text(json.dumps({'index.html': {'file': 'assets/app-abcd.js'}}), encoding='utf-8')
+        self.write_marker()
         self.client = TestClient(create_app(self.dist))
+
+    def write_marker(self, revision='test-revision', dirty=False):
+        (self.dist / '.vite' / 'build-meta.json').write_text(json.dumps({
+            'format_version': 1, 'source_revision': revision, 'source_dirty': dirty,
+            'built_at': '2026-12-16T00:00:00Z'}), encoding='utf-8')
 
     def test_routes_refresh_without_creating_sessions(self):
         before = STORE.count
@@ -53,12 +60,114 @@ class DeliveryTests(unittest.TestCase):
         (self.dist/'assets/app-abcd.js').unlink()
         (self.dist/'assets/app-new.js').write_text('export const changed=true;',encoding='utf-8')
         (self.dist/'index.html').write_text('<html><script src="/assets/app-new.js"></script></html>',encoding='utf-8')
+        (self.dist/'.vite'/'manifest.json').write_text(json.dumps({'index.html': {'file': 'assets/app-new.js'}}),encoding='utf-8')
         self.assertIn('app-abcd.js',self.client.get('/river').text)
         self.assertEqual(self.client.get('/assets/app-abcd.js').content,old)
         self.assertEqual(self.client.get('/assets/app-new.js').status_code,404)
         updated=TestClient(create_app(self.dist))
         self.assertIn('app-new.js',updated.get('/tech').text)
         self.assertEqual(updated.get('/assets/app-new.js').status_code,200)
+
+    def test_homepage_references_must_match_manifest_closure(self):
+        (self.dist / 'assets' / 'old.js').write_text('export const old=true;', encoding='utf-8')
+        self.assertEqual(self.client.get('/assets/old.js').status_code, 404)
+        (self.dist / 'index.html').write_text('<html><script src="/assets/old.js"></script></html>', encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, '不一致|资源不完整'):
+            check_frontend(self.dist)
+        with self.assertRaisesRegex(RuntimeError, '不一致|资源不完整'):
+            create_app(self.dist)
+        output = Path(self.temp.name) / 'mixed.zip'
+        source = BytesIO()
+        with zipfile.ZipFile(source, 'w') as archive:
+            archive.writestr('README.md', 'source')
+        with self.assertRaisesRegex(RuntimeError, '不一致|资源不完整'):
+            write_bundle(source.getvalue(), self.dist, output, 'test-revision')
+        self.assertFalse(output.exists())
+        # 清单含首页不可达的旧资源同样视为混用版本。
+        (self.dist / 'index.html').write_text('<html><script src="/assets/app-abcd.js"></script></html>', encoding='utf-8')
+        (self.dist / '.vite' / 'manifest.json').write_text(json.dumps({
+            'index.html': {'file': 'assets/app-abcd.js'},
+            'stale-old': {'file': 'assets/old.js'}}), encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, '不可达|混用'):
+            check_frontend(self.dist)
+
+    def test_build_marker_revision_dirty_and_legacy_dist_are_enforced(self):
+        source = BytesIO()
+        with zipfile.ZipFile(source, 'w') as archive:
+            archive.writestr('README.md', 'source')
+            archive.writestr('frontend/dist/assets/legacy.js', 'stale legacy dist')
+            for path in sorted((Path(__file__).resolve().parents[1] / 'data' / 'samples').iterdir()):
+                if path.is_file():
+                    archive.writestr('data/samples/' + path.name, path.read_bytes())
+        self.assertFalse(source_allowed('frontend/dist/assets/legacy.js'))
+        for marker_kwargs, revision, message in (
+            ({'revision': 'other-revision'}, 'test-revision', '不一致|混用旧dist'),
+            ({'dirty': True}, 'test-revision', '未提交或已修改'),
+        ):
+            self.write_marker(**marker_kwargs)
+            output = Path(self.temp.name) / ('reject-' + str(len(marker_kwargs)) + '.zip')
+            with self.assertRaisesRegex(RuntimeError, message):
+                write_bundle(source.getvalue(), self.dist, output, revision)
+            self.assertFalse(output.exists())
+        (self.dist / '.vite' / 'build-meta.json').unlink()
+        output = Path(self.temp.name) / 'reject-missing.zip'
+        with self.assertRaisesRegex(RuntimeError, '缺少版本标记'):
+            write_bundle(source.getvalue(), self.dist, output, 'test-revision')
+        self.assertFalse(output.exists())
+        self.write_marker()
+        output = Path(self.temp.name) / 'fresh.zip'
+        write_bundle(source.getvalue(), self.dist, output, 'test-revision')
+        with zipfile.ZipFile(output) as archive:
+            names = set(archive.namelist())
+            self.assertNotIn('frontend/dist/assets/legacy.js', names)
+            self.assertNotIn('frontend/dist/assets/old.js', names)
+            self.assertIn('frontend/dist/index.html', names)
+            self.assertIn('frontend/dist/assets/app-abcd.js', names)
+            self.assertIn('frontend/dist/.vite/build-meta.json', names)
+            record = json.loads(archive.read('delivery-manifest.json'))
+            details = frontend_build_details(self.dist)
+            self.assertEqual(record['frontend_build']['digest'], details['digest'])
+            self.assertEqual(record['frontend_build']['index_sha256'], details['index_sha256'])
+            self.assertEqual(record['frontend_build']['manifest_sha256'], details['manifest_sha256'])
+            self.assertEqual(record['frontend_build']['assets'], details['assets'])
+            self.assertEqual(record['frontend_build']['source_revision'], 'test-revision')
+            self.assertFalse(record['frontend_build']['source_dirty'])
+            self.assertIn('frontend/dist/assets/app-abcd.js', record['files'])
+            self.assertEqual(record['files']['frontend/dist/assets/app-abcd.js'],
+                             details['assets']['assets/app-abcd.js'])
+
+    def test_verify_package_checks_extracted_copy_hashes_and_frontend_build(self):
+        root = Path(self.temp.name) / 'extracted'
+        (root / 'frontend').mkdir(parents=True)
+        import shutil
+        shutil.copytree(self.dist, root / 'frontend' / 'dist')
+        dist = root / 'frontend' / 'dist'
+        info = inspect_frontend(dist)
+        details = frontend_build_details(dist, info)
+        marker = (dist / '.vite' / 'build-meta.json').read_bytes()
+        from hashlib import sha256
+        files = {}
+        for name in ('index.html', '.vite/manifest.json', '.vite/build-meta.json', 'assets/app-abcd.js'):
+            raw = (dist / name).read_bytes()
+            files['frontend/dist/' + name] = sha256(raw).hexdigest()
+        record = {'format_version': 1, 'revision': 'test-revision', 'files': files,
+                  'frontend_build': {'digest': details['digest'], 'index_sha256': details['index_sha256'],
+                                     'manifest_sha256': details['manifest_sha256'], 'assets': details['assets'],
+                                     'build_marker_sha256': sha256(marker).hexdigest(),
+                                     'source_revision': 'test-revision', 'source_dirty': False}}
+        (root / 'delivery-manifest.json').write_text(json.dumps(record), encoding='utf-8')
+        verified, verified_details, _ = verify_package(root)
+        self.assertEqual(verified['homepage_refs'], ['assets/app-abcd.js'])
+        self.assertEqual(verified_details['digest'], details['digest'])
+        # 混入旧资源或篡改清单摘要必须被解压副本校验拒绝。
+        (dist / 'assets' / 'app-abcd.js').write_text('export const changed=true;', encoding='utf-8')
+        with self.assertRaises(AssertionError):
+            verify_package(root)
+        (dist / 'assets' / 'app-abcd.js').write_text('export const ok=true;', encoding='utf-8')
+        record['revision'] = 'other-revision'
+        (root / 'delivery-manifest.json').write_text(json.dumps(record), encoding='utf-8')
+        with self.assertRaises(AssertionError):
+            verify_package(root)
 
     def test_asset_cache_and_head_describe_the_same_immutable_bytes(self):
         reply=self.client.get('/assets/app-abcd.js')

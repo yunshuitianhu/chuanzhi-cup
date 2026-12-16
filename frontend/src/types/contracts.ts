@@ -107,7 +107,7 @@ export type QuestionContextRequest = QuestionContextSelector & {
 }
 export interface QuestionContext {
   id:string;kind:QuestionContextKind;title:string;summary:string;notice:string
-  scope:QuestionContextScope;selection:JsonObject;source_url:string;excerpt?:string
+  scope:QuestionContextScope;selection:JsonObject;source_url:string;excerpt?:string;excerpt_truncated?:boolean
 }
 
 export interface ChatMessage {

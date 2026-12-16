@@ -75,22 +75,65 @@ def fingerprint(session):
                 river_ui=portable_ui(session.river_ui),artifacts=artifacts,analysis_done=session.analysis_done)
 
 
+def verify_package(root: Path):
+    """校验解压副本的文件哈希、源码版本与前端构建标记/摘要一致。"""
+    from scripts.frontend_build import (
+        frontend_build_details, inspect_frontend, read_build_marker)
+    root = root.resolve()
+    manifest_path = root / 'delivery-manifest.json'
+    assert manifest_path.is_file(), '交付副本缺少 delivery-manifest.json'
+    record = json.loads(manifest_path.read_text(encoding='utf-8'))
+    assert isinstance(record, dict) and record.get('format_version') == 1, '交付清单格式无效'
+    revision = record.get('revision')
+    assert isinstance(revision, str) and revision, '交付清单缺少源码版本'
+    files = record.get('files')
+    assert isinstance(files, dict) and files, '交付清单缺少文件摘要'
+    for name, digest in files.items():
+        assert isinstance(name, str) and name and '\\' not in name and not name.startswith('/')
+        assert not any(part in ('', '.', '..') for part in Path(name).parts), '交付清单路径无效'
+        target = (root / name).resolve()
+        assert target.is_relative_to(root) and target.is_file(), '交付副本缺少清单文件: ' + name
+        assert sha256(target.read_bytes()).hexdigest() == digest, '交付副本文件与清单不一致: ' + name
+    front = record.get('frontend_build')
+    assert isinstance(front, dict), '交付清单缺少前端构建摘要'
+    dist = root / 'frontend' / 'dist'
+    meta, meta_raw = read_build_marker(dist)
+    assert meta['source_dirty'] is False, '交付副本前端构建标记为脏源码'
+    assert meta['source_revision'] == revision, '解压后的前端构建标记与交付源码版本不一致'
+    assert front.get('source_revision') == revision and front.get('source_dirty') is False
+    assert front.get('build_marker_sha256') == sha256(meta_raw).hexdigest()
+    info = inspect_frontend(dist)
+    details = frontend_build_details(dist, info)
+    for key in ('digest', 'index_sha256', 'manifest_sha256', 'assets'):
+        assert front.get(key) == details[key], '解压后的前端构建摘要与清单不一致: ' + key
+    return info, details, record
+
+
 def worker(output: Path,phase: str):
     from fastapi.testclient import TestClient
     import httpx
     from backend.web import create_app
     from backend.session import STORE
+    from scripts.frontend_build import inspect_frontend
     import backend
     assert Path(backend.__file__).resolve().is_relative_to(ROOT)
+    frontend_info = inspect_frontend(ROOT / 'frontend' / 'dist')
     def denied(*args,**kwargs):
         raise AssertionError('交付验收禁止requests/httpx向外发送HTTP请求')
     with patch('requests.sessions.Session.request',side_effect=denied), \
          patch.object(httpx.HTTPTransport,'handle_request',side_effect=denied), \
          patch.object(httpx.AsyncHTTPTransport,'handle_async_request',side_effect=denied), \
          TestClient(create_app()) as client:
+        # 解压副本首页与全部引用/懒加载资源必须由提取出的 dist 离线提供，不能借用源码工作区。
+        assert client.get('/').content == (ROOT / 'frontend' / 'dist' / 'index.html').read_bytes()
+        for route in ('/','/simple','/chat','/charts','/river','/tech'):
+            page = client.get(route)
+            assert page.status_code == 200 and '<html' in page.text.lower(), route
+        for name in sorted(set(frontend_info['homepage_refs']) | set(frontend_info['closure_files'])):
+            assert name.startswith('assets/'), name
+            asset_reply = client.get('/' + name)
+            assert asset_reply.status_code == 200 and asset_reply.content, name
         if phase=='create':
-            for route in ('/','/chat','/charts','/river','/tech'):
-                assert client.get(route).status_code==200
             response=client.get('/api/config')
             assert not any(response.json()['keys'].values())
             sid=response.headers['x-session-id']; headers={'X-Session-Id':sid}
@@ -172,6 +215,9 @@ def worker(output: Path,phase: str):
                 sample_list_count=sample_count,sample_load_rows=sample_data['rows'],
                 sample_identity=sample_data['data_identity']['kind'],
                 sample_detection_ok=sample_data['detection']['ok'],
+                frontend_homepage_refs=len(frontend_info['homepage_refs']),
+                frontend_closure_assets=len(frontend_info['closure_files']),
+                frontend_assets_offline_ok=True,
                 requests_httpx_external_requests_forbidden=True),indent=2),encoding='utf-8')
 
 
@@ -187,6 +233,7 @@ def main():
     if args.phase:
         worker(output,args.phase)
         return
+    verify_package(ROOT)
     output.mkdir(parents=True,exist_ok=False)
     env={**os.environ,'WQ_PROJECT_HOME':str(output/'isolated-projects'),'PYTHONIOENCODING':'utf-8'}
     for phase in ('create','restore'):

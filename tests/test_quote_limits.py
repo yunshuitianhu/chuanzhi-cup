@@ -184,6 +184,48 @@ class QuoteLimitHardeningTests(unittest.TestCase):
         self.assertIn('截断', text)
         self.assertIn('完整有界证据', text)
 
+    def test_excerpt_truncated_true_propagates_to_card_quote_and_project(self):
+        result = self._long_comparison_result()
+        marker_text = ('阶段B同批对照复核摘要（服务端只读快照）\n摘要示例\n'
+                       '…（卡片摘要在上限内截断；完整有界证据仍保存在只读复核快照的 evidence、gaps、next_actions、safe_summary 字段）')
+
+        def fake_review_excerpt(lines):
+            return marker_text, True
+
+        with patch('backend.source_review._review_excerpt', side_effect=fake_review_excerpt), \
+             patch('backend.source_review._load_stage_b', return_value=result):
+            body = {'kind': 'source_review', 'project_id': None, 'analysis_revision': 0,
+                    'results_revision': 0, 'stage': 'comparison', 'comparison_id': result['comparison_id']}
+            card_response = self.client.post('/api/agent/context', headers=self.headers, json=body)
+            self.assertEqual(card_response.status_code, 200, card_response.text)
+            card = card_response.json()
+            self.assertEqual(card['excerpt'], marker_text)
+            self.assertIs(card.get('excerpt_truncated'), True)
+            thread_response = self.client.post('/api/side/threads', headers=self.headers,
+                                               json={'context_id': card['id']})
+            self.assertEqual(thread_response.status_code, 200, thread_response.text)
+            thread = thread_response.json()
+            self.assertIs(thread['quote'].get('excerpt_truncated'), True)
+            self.assertEqual(thread['quote']['excerpt'], marker_text)
+            selected = side_core.check_quote(self.session, self.session.side_threads[0]['quote'])
+            self.assertEqual(selected['excerpt'], marker_text)
+            listed = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
+            self.assertIs(listed[0]['quote'].get('excerpt_truncated'), True)
+        loaded = load_project(dump_project(self.session, '截断标记传播'))
+        self.assertIs(loaded.state['side_threads'][0]['quote'].get('excerpt_truncated'), True)
+        saved = self.client.post('/api/projects', headers=self.headers,
+                                 json={'name': '截断标记项目', 'from_current': True})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        pid = saved.json()['current']['id']
+        exported = self.client.post(f'/api/projects/{pid}/export', headers=self.headers, json={})
+        self.assertEqual(exported.status_code, 200, exported.text)
+        self.assertIs(load_project(exported.content).state['side_threads'][0]['quote'].get('excerpt_truncated'), True)
+        _, headers2, session2 = self._new_session()
+        imported = self.client.post('/api/projects/import', headers=headers2,
+                                    files={'file': ('truncated-marker.wqproj', exported.content)})
+        self.assertEqual(imported.status_code, 200, imported.text)
+        self.assertIs(session2.side_threads[0]['quote'].get('excerpt_truncated'), True)
+
     def test_text_quote_3000_and_rag_4000_paths(self):
         base = {'project_id': None, 'analysis_revision': 0, 'results_revision': 0}
         response = self.client.post('/api/agent/context', headers=self.headers, json={

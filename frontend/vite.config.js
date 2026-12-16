@@ -1,5 +1,41 @@
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+// 构建产物写入源码提交标记，交付打包时据此拒绝旧 dist 混入新源码。
+function buildMarker() {
+  let root = process.cwd()
+  let outDir = 'dist'
+  return {
+    name: 'wq-build-marker',
+    apply: 'build',
+    configResolved(config) {
+      root = config.root
+      outDir = resolve(config.root, config.build.outDir)
+    },
+    closeBundle() {
+      let sourceRevision = ''
+      let sourceDirty = true
+      try {
+        sourceRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+        sourceDirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: root, encoding: 'utf8' }).trim() !== ''
+      } catch {
+        sourceRevision = ''
+        sourceDirty = true
+      }
+      const meta = {
+        format_version: 1,
+        source_revision: sourceRevision || null,
+        source_dirty: sourceDirty,
+        built_at: new Date().toISOString(),
+      }
+      mkdirSync(resolve(outDir, '.vite'), { recursive: true })
+      writeFileSync(resolve(outDir, '.vite', 'build-meta.json'), JSON.stringify(meta, null, 2) + '\n')
+    },
+  }
+}
 
 // 开发期把 /api 代理到 FastAPI，避免跨域配置分散在两处。
 // 生产构建由后端/Nginx 直接托管 dist/，前端仍用相对路径 /api。
@@ -11,7 +47,7 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig(({mode}) => {
   const BACKEND_PORT = loadEnv(mode, process.cwd(), 'WQ_').WQ_BACKEND_PORT || process.env.BACKEND_PORT || '8002'
   return {
-  plugins: [vue()],
+  plugins: [vue(), buildMarker()],
   server: {
     port: 5173,
     proxy: {

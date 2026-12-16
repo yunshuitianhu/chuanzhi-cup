@@ -12,7 +12,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.serve_web import check_frontend
+from scripts.frontend_build import (
+    BUILD_MARKER_PATH, check_build_revision, frontend_build_details, inspect_frontend,
+)
 
 RUNTIME_PREFIXES = ('.rag_index/', 'work/', 'data/projects/', '仿真数据/')
 PRIVATE_NAMES = {'.env', '.mcp.json', 'secrets.toml'}
@@ -43,6 +45,8 @@ def source_allowed(name: str) -> bool:
         raise ValueError('源码归档包含不安全路径')
     if path.name in PRIVATE_NAMES or path.name.startswith('.env.') and path.name != '.env.example':
         raise ValueError('源码归档包含本机配置文件，请先修复Git跟踪状态')
+    if name.startswith('frontend/dist/'):
+        return False
     return not name.startswith(RUNTIME_PREFIXES)
 
 
@@ -82,23 +86,41 @@ def check_sample_entries(entries: dict) -> None:
 
 
 def write_bundle(source: bytes, dist: Path, output: Path, revision: str) -> dict:
-    check_frontend(dist)
+    dist = Path(dist)
+    info = inspect_frontend(dist)
+    meta, meta_raw = check_build_revision(dist, revision)
+    details = frontend_build_details(dist, info)
     entries = {}
     with zipfile.ZipFile(BytesIO(source)) as archive:
-        for info in archive.infolist():
-            if not source_allowed(info.filename) or info.is_dir():
+        for entry in archive.infolist():
+            if not source_allowed(entry.filename) or entry.is_dir():
                 continue
-            if stat.S_ISLNK(info.external_attr >> 16):
+            if stat.S_ISLNK(entry.external_attr >> 16):
                 raise ValueError('源码归档含符号链接，请人工检查交付内容')
-            entries[info.filename] = archive.read(info)
+            entries[entry.filename] = archive.read(entry)
     check_sample_entries(entries)
-    manifest = json.loads((dist / '.vite' / 'manifest.json').read_text(encoding='utf-8'))
     assets = {'index.html', '.vite/manifest.json'}
-    for entry in manifest.values():
-        assets.update([entry['file'], *entry.get('css', []), *entry.get('assets', [])])
-    for name in assets:
-        entries['frontend/dist/' + name] = (dist / name).read_bytes()
+    assets.update(info['manifest_files'])
+    assets.add(BUILD_MARKER_PATH)
+    final_frontend = {'frontend/dist/' + name for name in assets}
+    for ref in info['homepage_refs']:
+        if 'frontend/dist/' + ref not in final_frontend:
+            raise ValueError('交付包首页引用未纳入最终前端条目：' + ref)
+    for name in sorted(assets):
+        entries['frontend/dist/' + name] = meta_raw if name == BUILD_MARKER_PATH else (dist / name).read_bytes()
+    existing_frontend = {name for name in entries if name.startswith('frontend/dist/')}
+    if existing_frontend != final_frontend:
+        raise ValueError('交付包混入了清单之外的前端构建条目')
     record = dict(format_version=1, revision=revision, frontend='included built assets',
+                  frontend_build={
+                      'digest': details['digest'],
+                      'index_sha256': details['index_sha256'],
+                      'manifest_sha256': details['manifest_sha256'],
+                      'assets': details['assets'],
+                      'build_marker_sha256': sha256(meta_raw).hexdigest(),
+                      'source_revision': meta['source_revision'],
+                      'source_dirty': meta['source_dirty'],
+                  },
                   dependency_install='requirements-lock.txt; transitive dependencies and OS need separate validation',
                   rag='index/model cache not included; prepare separately',
                   files={name:sha256(raw).hexdigest() for name,raw in sorted(entries.items())})

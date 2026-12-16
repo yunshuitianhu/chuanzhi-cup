@@ -22,6 +22,7 @@ export function isQuestionContext(value) {
     && Number.isInteger(scope.results_revision) && scope.results_revision>=0
     && typeof scope.data_version==='string' && /^[a-f0-9]{64}$/.test(scope.data_version)
     && (item.excerpt===undefined || (typeof item.excerpt==='string' && item.excerpt.length<=10000))
+    && (item.excerpt_truncated===undefined || typeof item.excerpt_truncated==='boolean')
 }
 /** @param {QuestionContext} item @param {Pick<import('../types/contracts').SessionState,'status'|'projectState'>} state */
 export function questionContextMatches(item,state) {
