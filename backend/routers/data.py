@@ -50,10 +50,17 @@ async def upload_data(file: UploadFile = File(...),
         raise HTTPException(400, report)
 
     data_service.apply_monitoring(session, df, filename)
+    input_rows = int(df.attrs.get('input_rows', len(df)))
+    dropped_rows = int(df.attrs.get('dropped_invalid_time_rows', 0))
     return {
         "ok": True,
         "report": report,
         "rows": int(len(df)),
+        "input_rows": input_rows,
+        "valid_time_rows": int(len(df)),
+        "dropped_invalid_time_rows": dropped_rows,
+        "time_parse": {'input_rows': input_rows, 'valid_time_rows': int(len(df)),
+                       'dropped_invalid_time_rows': dropped_rows},
         "columns": list(df.columns),
         "time_range": [str(df["datetime"].min()), str(df["datetime"].max())],
     }
@@ -181,6 +188,8 @@ def status(session: Session = Depends(get_session)) -> dict:
         "rows": int(len(df)) if df is not None else 0,
         "data_filename": session.data_filename,
         'data_identity': session.data_identity,
+        'input_rows': int(df.attrs.get('input_rows', len(df))) if df is not None else 0,
+        'dropped_invalid_time_rows': int(df.attrs.get('dropped_invalid_time_rows', 0)) if df is not None else 0,
         'sample_meta': session.df.attrs.get('sample_meta') if session.df is not None else None,
         "video_frames": len(session.video_frames),
         "video_filename": session.video_filename,

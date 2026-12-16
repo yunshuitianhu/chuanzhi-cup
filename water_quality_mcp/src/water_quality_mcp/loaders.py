@@ -170,6 +170,7 @@ def normalize_columns(df: "pd.DataFrame"):
     df["datetime"] = dt
     n_raw = len(df)
     df.dropna(subset=["datetime"], inplace=True)
+    dropped = n_raw - len(df)
     if len(df) == 0:
         return df, (
             f"{n_raw} 行数据的时间列全部无法解析。支持的格式示例："
@@ -177,6 +178,9 @@ def normalize_columns(df: "pd.DataFrame"):
         )
     df.sort_values("datetime", inplace=True)
     df.reset_index(drop=True, inplace=True)
+    df.attrs['input_rows'] = int(n_raw)
+    df.attrs['valid_time_rows'] = int(len(df))
+    df.attrs['dropped_invalid_time_rows'] = int(dropped)
     return df, None
 
 
@@ -229,9 +233,9 @@ def load_data(file_bytes: str, filename: str):
             df[f'__raw_{col}'] = df[col].copy()
             df[col] = pd.to_numeric(df[col], errors='coerce')
 
-    for col in ['ph', 'water_temperature']:
-        if col in df.columns:
-            df[col] = df[col].replace(0, np.nan)
+    # pH=0 是无效输入；水温 0 ℃ 是合法的冰点附近读数，保留并交由范围校验。
+    if 'ph' in df.columns:
+        df['ph'] = df['ph'].replace(0, np.nan)
 
     limits = {'ammonia_nitrogen': (0, 1000), 'dissolved_oxygen': (0, 20), 'water_temperature': (0, 45),
               'cod': (0, 500), 'turbidity': (0, 2000), 'ph': (3, 12)}
@@ -255,7 +259,16 @@ def load_data(file_bytes: str, filename: str):
         if col in df.columns:
             df[col] = df[col].ffill().bfill()
 
-    report = [f"数据加载完成，共 {len(df)} 条记录", df.attrs['data_identity']['label']]
+    raw_rows = int(df.attrs.get('input_rows', len(df)))
+    dropped_rows = int(df.attrs.get('dropped_invalid_time_rows', 0))
+    if dropped_rows:
+        report = [
+            f"数据加载完成，共 {len(df)} 条记录（原始 {raw_rows} 行；有效时间 {len(df)} 行；"
+            f"时间无法解析未载入/丢弃 {dropped_rows} 行，原始记录行号已保留）",
+            df.attrs['data_identity']['label'],
+        ]
+    else:
+        report = [f"数据加载完成，共 {len(df)} 条记录", df.attrs['data_identity']['label']]
     for col in ['ammonia_nitrogen', 'dissolved_oxygen', 'turbidity', 'ph']:
         if col in df.columns:
             valid = df[col].dropna()
