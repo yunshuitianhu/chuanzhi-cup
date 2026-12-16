@@ -201,9 +201,14 @@ watch(()=>form.referencePathText,(next,prev)=>{
   }
 },{flush:'sync'})
 // 草稿/结果作用域 = [workspaceRevision, 项目 id, 分析版本, 结果版本]。刷新后 bootstrap 完成前缓存的 workspaceRevision 可能是 0，所以读取草稿时（savedDraft）会用 sessionStorage 的单调计数构造同格式 scope。
+// 草稿范围必须绑定同一数据版本、同一预警点与同一候选CSV（摘要）；换预警/换CSV 后旧草稿不可再套用。
+const csvText=computed(()=>String(props.candidatesCsv||'').trim())
+function csvDigest(text){let h1=0x811c9dc5,h2=0x9e3779b9>>>0;for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);h1=Math.imul(h1^c,16777619)>>>0;h2=Math.imul(h2^c,2246822519)>>>0}return h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0')}
+const csvKey=computed(()=>csvText.value?`len${csvText.value.length}:${csvDigest(csvText.value)}`:'empty')
 const scopeKey=computed(()=>JSON.stringify([store.workspaceRevision,store.projectState.current?.id??null,
-  store.status.analysis_revision??0,store.status.results_revision??0]))
-watch(scopeKey,(next,prev)=>{if(prev===undefined||next===prev)return;invalidate(true);recoveryNotice.value=null;clearOnUnmount=false})
+  store.status.analysis_revision??0,store.status.results_revision??0,
+  props.preview?.warning?.sample_id??null,csvKey.value]))
+watch(scopeKey,(next,prev)=>{if(prev===undefined||next===prev)return;invalidate(true);recoveryNotice.value=null;recoveryBlocked.value=false;clearOnUnmount=false})
 function currentCsv(){return (props.candidatesCsv||'').trim()}
 function selectedPayload(){
   return candidateRows.value.filter(row=>row.selected).map(row=>{
@@ -369,22 +374,25 @@ function draftInputs(){const candidates=candidateRows.value.filter(row=>row.sele
   if(!candidates.length&&!t&&!b&&pathPristine&&!note&&!origin)return null
   return {...resultInputs(),candidates}}
 /** 刷新/离开后草稿只在 sessionStorage 保存“输入”；令牌、结果、确认勾选永不恢复，也不会自动提交。 */
+function hasUserInput(){return candidateRows.value.some(row=>row.selected)||!!draftInputs()}
 function restoreDraftInputs(){
   const saved=recoveryDraft.value||savedDraft()
   if(!saved||store.switchingProject)return
   // 已存在有效对照时，不再用输入草稿“恢复”。
-  if(store.sourceComparison)return
+  if(store.sourceComparison||result.value)return
+  // 已有用户输入（如恢复前已选 B、改过表单）时不混选也不覆盖：清掉当前选择/焕新表单？不改用户值，只提示用户手动“不再提示”。
+  if(hasUserInput()){recoveryBlocked.value=true;return}
   const byId=new Map((saved.candidates||[]).map(c=>[c.id,c]))
-  for(const row of candidateRows.value){
-    const hit=byId.get(row.candidate_id)
-    if(hit&&row.eligibility.eligible&&selectedCount.value<3){row.selected=true;row.chainage=String(hit.chainage??'');row.chainageEdited=hit.edited===true}
-  }
+  const restoreRows=candidateRows.value.filter(row=>{const hit=byId.get(row.candidate_id);return hit&&row.eligibility.eligible})
+  if(restoreRows.length>3){recoveryBlocked.value=true;return}
+  for(const row of restoreRows){const hit=byId.get(row.candidate_id);row.selected=true;row.chainage=String(hit.chainage??'');row.chainageEdited=hit.edited===true}
   for(const key of ['referencePathText','referenceNote','modelOrigin','monitoringTimezone','timeOffsetSeconds','loadKg','sourceStartH','durationMin','toleranceMgL','toleranceBasis','deltaToleranceMgL','absoluteFitBasis']){
     if(typeof saved[key]==='string')form[key]=saved[key]
   }
   form.confirmed=false
   recoveryDraft.value=null
-  // 恢复后把同一份输入写到当前 scope：若旧草稿 scope 是 bootstrap 前的临时值，随后组件重建/刷新仍能找回同一份输入（不恢复确认）。
+  recoveryBlocked.value=false
+  // 恢复后把同一份输入写到当前 scope（同一预警/CSV），随后组件重建/刷新仍能找回同一份输入（不恢复确认）。
   if(store.workspaceRevision)saveComparisonInputs(inputStorage(),scopeKey.value,draftInputs())
 }
 function dismissRecovery(){recoveryDismissed=true;clearComparisonInputs(inputStorage());recoveryDraft.value=null;recoveryNotice.value=null}
@@ -395,10 +403,12 @@ function savedDraft(){const storage=inputStorage();let scope=scopeKey.value;
     if(n>0){const cur=JSON.parse(scope);cur[0]=n;scope=JSON.stringify(cur)}}
   return loadComparisonInputs(storage,scope)}
 const recoveryDraft=ref(null)
+const recoveryBlocked=ref(false)
 const RECOVERY_COPY={title:'可恢复上次填写的对照参数（尚未填入，未运行，需重新确认）。',text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；点击下方按钮才会把上次填写的参数填回表单，请核对后重新勾选确认再运行。'}
 const recoveryRendered=computed(()=>recoveryNotice.value||RECOVERY_COPY)
 // 恢复提示只反映“存在可恢复的同范围草稿”，恢复或结果生成后自动隐藏。
 const recoveryVisible=computed(()=>!!(recoveryDraft.value||recoveryNotice.value))
+const recoveryBlockedText='当前已选择候选或已填写参数，未自动填入上次草稿（避免混选或覆盖）；请先清空当前选择/输入后再点上方按钮恢复，或选择“不再提示”关闭。'
 function refreshRecovery(){if(!recoveryDismissed&&!store.sourceComparison&&!result.value)recoveryDraft.value=savedDraft();else if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null}
 onMounted(()=>{
   // 仅在已有同范围输入草稿时提示；不恢复令牌/结果/确认，也不会自动运行。
@@ -407,6 +417,8 @@ onMounted(()=>{
 })
 // 草稿可能在组件挂载之后才写入（如预览返回、阈值变化后 flush），或 scope 变化使旧草稿失效：随 scope 与来源重新读取，“点过不再提示”后保持关闭。
 watch([scopeKey,()=>store.sourceComparison,result],()=>{if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null;else if(!recoveryDraft.value)refreshRecovery()},{flush:'sync'})
+// 用户清空自己填的输入后，“未恢复”提示自动收起，恢复按钮可再次尝试（草稿仍在时）。
+watch(draftInputs,value=>{if(recoveryBlocked.value&&!value&&!candidateRows.value.some(row=>row.selected))recoveryBlocked.value=false},{flush:'post'})
 // 只在表单草稿真正变化时写入（或清除）本地输入草稿；“已提交过有效对照”时不再重写草稿，避免卸载/重建同名组件时互相覆盖删除。
 watch(draftInputs,(value,prev)=>{
   if(prev===undefined||submitting.value)return
@@ -424,9 +436,10 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
     <h3>确认后自动情景对照</h3>
     <details class="lead-details"><summary>这一步做什么、会改动什么</summary><p class="lead">核对并可编辑候选、参考线/流向、时间时区、负荷假设与容限；只有明确确认后才会在服务端复用当前模型，对同一批已配准观测比较零负荷、当前源和所选候选。不调用 AI、不保存项目、不修改当前模型。</p></details>
     <p v-if="synthetic" class="synthetic-badge" role="note">仿真示例数据：候选为受控仿真测试位置，不代表真实企业、排口、责任或概率；不调用外部查询。</p>
-    <div v-if="recoveryVisible" class="recovery" role="status">
-      <p><strong>{{recoveryRendered.title}}</strong> {{recoveryRendered.text}}</p>
-      <button type="button" class="mini rerun-from-draft" @click="restoreDraftInputs">重新填入上次参数继续核对</button>
+    <div v-if="recoveryVisible||recoveryBlocked" class="recovery" role="status">
+      <p v-if="recoveryBlocked"><strong>未恢复上次草稿。</strong> {{recoveryBlockedText}}</p>
+      <p v-else><strong>{{recoveryRendered.title}}</strong> {{recoveryRendered.text}}</p>
+      <button type="button" class="mini rerun-from-draft" :disabled="recoveryBlocked" @click="restoreDraftInputs">重新填入上次参数继续核对</button>
       <button type="button" class="mini" @click="dismissRecovery">不再提示</button>
     </div>
     <section v-if="prerequisites.length" class="missing" aria-label="对照前置条件">

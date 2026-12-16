@@ -484,3 +484,115 @@ test('清空手动编辑候选桩号恢复服务端自动重投影并重置确�
     assert.equal(view.state.result.scope.candidates[0].position_edited,false)
   }finally{view.done()}
 })
+
+// ---- 第三轮加固：草稿恢复不混选、不覆盖、换预警/换CSV不套旧值，恢复仅输入且需重新确认 ----
+function memStorage() {
+  const m = new Map()
+  return { m, getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }
+}
+function withSessionStorage(storage) {
+  const prev = globalThis.sessionStorage
+  Object.defineProperty(globalThis, 'sessionStorage', { value: storage, configurable: true, writable: true })
+  return () => Object.defineProperty(globalThis, 'sessionStorage', { value: prev, configurable: true, writable: true })
+}
+const { saveComparisonInputs, loadComparisonInputs } = await import(
+  pathToFileURL(project + '/frontend/src/utils/comparisonDraft.js').href)
+
+test('草稿恢复：恢复前已选B时不得混选或覆盖，恢复入口禁用并可“不再提示”', async () => {
+  const api = { sourceComparison: async (body, signal, onWaiting) => responseFor(body) }
+  const s = store()
+  const view = await mount(api, s, { preview: preview() })
+  const storage = memStorage(); const restore = withSessionStorage(storage)
+  try {
+    // 先像真实页面那样填一次，产生同范围草稿；卸载后重挂载模拟刷新
+    selectAndFill(view, { candidates: [['synthetic-a-test-position', '120']], form: { toleranceMgL: '0.75', toleranceBasis: '上次填写的依据' } })
+    await settle()
+    const scope = view.state.scopeKey
+    assert.equal(typeof scope, 'string')
+    const saved = JSON.parse(storage.getItem('wq:comparison-inputs'))
+    assert.equal(saved.scope, scope)
+    view.done()
+    // 刷新后用户先选了 B（不点恢复）并改了容限
+    const view2 = await mount(api, s, { preview: preview() })
+    try {
+      const rowB = view2.state.candidateRows.find(item => item.candidate_id === 'synthetic-b-test-position')
+      rowB.selected = true
+      view2.state.form.toleranceMgL = '0.30'
+      await settle()
+      assert.ok(view2.state.recoveryDraft, '应提示可恢复')
+      view2.state.restoreDraftInputs()
+      await settle()
+      // 不得把草稿 A 追加到已选 B 上，也不得把容限从 0.30 覆盖成 0.75
+      assert.deepEqual(view2.state.candidateRows.filter(r => r.selected).map(r => r.candidate_id), ['synthetic-b-test-position'])
+      assert.equal(view2.state.form.toleranceMgL, '0.30')
+      assert.equal(view2.state.recoveryBlocked, true)
+      assert.match(view2.state.recoveryBlockedText, /未.*混选|覆盖/)
+      assert.equal(view2.state.form.confirmed, false)
+      // 草稿仍在（未被覆盖删除）
+      assert.ok(loadComparisonInputs(storage, scope))
+    } finally { view2.done() }
+  } finally { restore() }
+})
+
+test('草稿恢复：已满3个候选时不截断不混选；清空输入后仍可从同一草稿恢复且确认未勾选', async () => {
+  const api = { sourceComparison: async (body, signal, onWaiting) => responseFor(body) }
+  const s = store()
+  const p = preview({ candidates: [
+    candidate('synthetic-a-test-position', '仿真测试位置 A'),
+    candidate('synthetic-b-test-position', '仿真测试位置 B'),
+    candidate('synthetic-c-test-position', '仿真测试位置 C'),
+  ] })
+  const view = await mount(api, s, { preview: p })
+  const storage = memStorage(); const restore = withSessionStorage(storage)
+  try {
+    selectAndFill(view, { candidates: [['synthetic-a-test-position', '120']], form: { toleranceMgL: '0.75', toleranceBasis: '上次填写的依据', confirmed: true } })
+    await settle()
+    view.done()
+    const view2 = await mount(api, s, { preview: p })
+    try {
+      view2.state.form.confirmed = false
+      for (const r of view2.state.candidateRows) { r.selected = true; r.chainageEdited = false; r.chainage = '' }
+      await settle()
+      view2.state.restoreDraftInputs(); await settle()
+      assert.equal(view2.state.candidateRows.filter(r => r.selected).length, 3)
+      assert.equal(view2.state.recoveryBlocked, true)
+      // 清空用户输入后 blocked 自动收起，重新点恢复只填输入、确认必须保持未勾选
+      for (const r of view2.state.candidateRows) { r.selected = false; r.chainage = '' }
+      Object.assign(view2.state.form, { toleranceMgL: '', toleranceBasis: '', loadKg: '', sourceStartH: '', durationMin: '', deltaToleranceMgL: '', absoluteFitBasis: '', referencePathText: '[]', referenceNote: '', modelOrigin: '' })
+      await settle()
+      assert.equal(view2.state.recoveryBlocked, false)
+      view2.state.restoreDraftInputs(); await settle()
+      assert.equal(view2.state.recoveryBlocked, false)
+      assert.deepEqual(view2.state.candidateRows.filter(r => r.selected).map(r => r.candidate_id), ['synthetic-a-test-position'])
+      assert.equal(String(view2.state.form.toleranceMgL), '0.75')
+      assert.equal(view2.state.form.confirmed, false)
+      assert.equal(view2.state.result, null)
+    } finally { view2.done() }
+  } finally { restore() }
+})
+
+test('草稿恢复范围绑定预警与候选CSV：换预警/换CSV后不出旧提示、不套旧值', async () => {
+  const api = { sourceComparison: async (body, signal, onWaiting) => responseFor(body) }
+  const s = store()
+  const p1 = preview()
+  const view = await mount(api, s, { preview: p1 })
+  const storage = memStorage(); const restore = withSessionStorage(storage)
+  try {
+    selectAndFill(view, { candidates: [['synthetic-a-test-position', '120']], form: { toleranceMgL: '0.75', toleranceBasis: '上次填写的依据' } })
+    await settle()
+    view.done()
+    // 换预警（sample_id=5 → 9）
+    const p2 = preview({ warning: { sample_id: 9 }, scope: { ...p1.scope, warning: { sample_id: 9 } } })
+    const v2 = await mount(api, s, { preview: p2 })
+    try {
+      assert.equal(v2.state.recoveryDraft, null, '换预警后不应显示旧预警的草稿提示')
+      assert.equal(loadComparisonInputs(storage, v2.state.scopeKey), null)
+    } finally { v2.done() }
+    // 换 CSV：同一预警但候选CSV变了
+    const p3 = preview()
+    const v3 = await mount(api, s, { preview: p3, candidatesCsv: 'name,lat,lon\nx,0,0.001\n' })
+    try {
+      assert.equal(v3.state.recoveryDraft, null, '换CSV后不应套用旧草稿')
+    } finally { v3.done() }
+  } finally { restore() }
+})
