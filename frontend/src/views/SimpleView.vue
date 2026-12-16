@@ -48,7 +48,7 @@ const states=computed(()=>[summary.value.hasData?'已载入':'待开始',({idle:
 const stepLabels=['导入数据','异常检测','AI 研判','复测建议']
 // 从首页“用 S04 仿真样例体验”进入时预选 S04 并在首步提示（不自动载入）。
 const preselect=typeof route.query.sample==='string'&&/^S\d{2}$/.test(route.query.sample)?route.query.sample:''
-const preselectTip=computed(()=>preselect&&!summary.value.hasData?`已预选 ${preselect} 仿真样例（尚未载入）。点击「载入样例并检测」后在独立演示项目中载入，不会覆盖已保存作业；也可以改为上传自己的数据。`:'')
+const preselectTip=computed(()=>preselect?`已预选 ${preselect} 仿真样例（尚未载入）。点击「载入样例并检测」后在独立演示项目中载入，不会覆盖已保存作业；也可以改为上传自己的数据。`:'')
 const baseTip=computed(()=>simpleStepTip(summary.value,step.value,{
   chatRunning:store.chatRunning,loading:store.loading,hasKey:!!store.config.keys.deepseek}))
 const tip=computed(()=>step.value===0&&preselectTip.value&&!store.loading?preselectTip.value:baseTip.value)

@@ -160,6 +160,7 @@ async function openAlignmentFromHash() {
   if (target && typeof target.focus === 'function') target.focus({ preventScroll: true })
 }
 onMounted(() => { load(); openAlignmentFromHash() })
+watch(timezone, (next, prev) => { if (prev !== undefined && next !== prev) { suggestions.value = null; preview.value = null } })
 watch(() => route.hash, () => openAlignmentFromHash(), { flush: 'post' })
 watch([()=>store.workspaceRevision,()=>store.status.analysis_revision,()=>store.status.has_data,()=>props.revision],load)
 onBeforeUnmount(()=>{disposed=true;cancel()})

@@ -121,30 +121,40 @@ function selectSource(source, automatic = false) {
 
 function initMap() {
   if (map || !el.value) return
-  // 小屏（≤640px 或容器宽度 ≤640px）：署名默认收成“署名 ⓘ”按钮，点击后展开完整署名（含 Leaflet 链接）；
-  // 署名栏移到底部、缩放按钮留在左上，二者不盖住中间的选点区域。
+  // 小屏（容器或窗口 ≤640px）：Leaflet 默认署名栏会压在地图上盖住选点；改为把同一署名节点（保留完整链接与文字）
+  // 移出地图容器，放在地图下方独立一行常显、允许换行，并随缩放按钮水平对齐；缩放按钮仍留在地图内左上。
   function setupAttribution() {
     const control = map.attributionControl && map.attributionControl.getContainer && map.attributionControl.getContainer()
     if (!control) return
+    const container = map.getContainer()
     control.setAttribute('aria-label', '地图署名与数据来源')
+    if (!control.parentNode || !container.parentNode) return
+    const home = control.parentNode
+    const row = document.createElement('div')
+    row.className = 'leaflet-attribution-row'
+    // 独立行放到地图外层（.map-shell 之外），避免被圆形地图容器裁剪；跟随 .wrap 宽度。
+    const host = container.closest('.wrap') || container.parentNode
+    host.parentNode.insertBefore(row, host.nextSibling)
+    const link = control.querySelector('a[href^="https://leafletjs.com"]')
     const sync = () => {
-      const container = map.getContainer()
       const width = container.clientWidth || window.innerWidth || 0
-      const small = width > 0 && width <= 640 || window.innerWidth <= 640
-      control.classList.toggle('attribution-compact', small)
-      if (!small) control.classList.remove('attribution-expanded')
-    }
-    control.addEventListener('click', event => {
-      if (!control.classList.contains('attribution-compact')) return
-      if (event.target && event.target.closest && event.target.closest('a')) {
-        event.stopPropagation(); return
+      const small = (width > 0 && width <= 640) || (window.innerWidth || 0) <= 640
+      if (small) {
+        if (control.parentNode !== row) row.appendChild(control)
+        row.hidden = false
+        control.classList.add('attribution-below')
+      } else {
+        if (control.parentNode !== home) home.appendChild(control)
+        row.hidden = true
+        control.classList.remove('attribution-below')
       }
-      control.classList.toggle('attribution-expanded')
-    })
-    // Leaflet 默认给署名栏 click 加了 disableClickPropagation 之外的阻止冒泡；点击后同步展开态并阻止链接默认跳转（保留 href 供长按/复制）。
+    }
+    if (link) link.title = 'Leaflet 署名（保留完整链接）'
     control.addEventListener('click', event => {
-      if (!control.classList.contains('attribution-compact')) return
-      if (event.target && event.target.closest && event.target.closest('a') && control.classList.contains('attribution-expanded')) event.preventDefault()
+      if (control.classList.contains('attribution-below') && link && event.target.closest && event.target.closest('a')) {
+        // 小屏独立行：保留链接可点击；仅拦截会离开当前页的默认跳转，避免演示数据上下文丢失。
+        event.preventDefault()
+      }
     })
     map.on('resize', sync)
     sync()

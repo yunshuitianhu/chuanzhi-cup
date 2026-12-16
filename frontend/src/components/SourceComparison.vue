@@ -374,11 +374,12 @@ function restoreDraftInputs(){
 function dismissRecovery(){clearComparisonInputs(inputStorage());recoveryNotice.value=null}
 let clearOnUnmount=false
 onMounted(()=>{
+  // 仅在已有同范围草稿时恢复“输入”字段并提示；不恢复令牌/结果/确认，也不会自动运行。
   const saved=loadComparisonInputs(inputStorage(),scopeKey.value)
-  if(saved&&!store.sourceComparison){
-    recoveryNotice.value={title:'已恢复上次填写的对照参数（未运行）。',
-      text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；请核对参数与候选，重新勾选确认后再运行。',saved}
-  }
+  if(saved&&!store.sourceComparison&&!result.value&&draftInputs.value)recoveryNotice.value={saved:false,
+    saved:true,
+    title:'已填入上次填写的对照参数（未运行，需重新确认）。',
+    text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；点击下方按钮才会把上次填写的参数填回表单，请核对后重新勾选确认再运行。'}
 })
 watch(draftInputs,value=>{if(!result.value&&!submitting.value)saveComparisonInputs(inputStorage(),scopeKey.value,value)}, {deep:true})
 watch(result,value=>{recordQuery.value='';showAllIds.value=false;if(value)recoveryNotice.value=null})
@@ -392,7 +393,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
     <p v-if="synthetic" class="synthetic-badge" role="note">仿真示例数据：候选为受控仿真测试位置，不代表真实企业、排口、责任或概率；不调用外部查询。</p>
     <div v-if="recoveryNotice" class="recovery" role="status">
       <p><strong>{{recoveryNotice.title}}</strong> {{recoveryNotice.text}}</p>
-      <button type="button" class="mini rerun-from-draft" @click="restoreDraftInputs">恢复上次填写的参数继续核对</button>
+      <button type="button" class="mini rerun-from-draft" @click="restoreDraftInputs">重新填入上次参数继续核对</button>
       <button type="button" class="mini" @click="dismissRecovery">不再提示</button>
     </div>
     <section v-if="prerequisites.length" class="missing" aria-label="对照前置条件">

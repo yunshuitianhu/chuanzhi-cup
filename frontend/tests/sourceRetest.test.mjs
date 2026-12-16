@@ -70,6 +70,8 @@ function store(extra={}){
     requestSimpleStep(step){this.simpleStepTarget=step;this.simpleStepRequest++},
     clearSourceComparison(id){if(!id||this.sourceComparison?.comparison_id===id)this.sourceComparison=null},
     rememberSourceComparison(result){this.sourceComparison={...ref(),comparison_id:result.comparison_id}},
+    comparisonInvalidated:false,
+    markComparisonExpired(){this.comparisonInvalidated=true},
     ...extra,
   })
   return s

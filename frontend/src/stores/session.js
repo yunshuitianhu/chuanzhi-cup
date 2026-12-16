@@ -52,6 +52,7 @@ export const useSessionStore = defineStore('session', {
     investigationRevision: 0,
     selectedInvestigationId: '',
     sourceComparison: null,
+    comparisonInvalidated: false,
     sourceRetestDraft: null,
     simpleStepRequest: 0,
     simpleStepTarget: 0,
@@ -280,6 +281,7 @@ export const useSessionStore = defineStore('session', {
       if(!result || typeof result !== 'object' || !result.comparison_id) return
       /** @type {import('../types/contracts').JsonObject} */
       const scope = result.scope && typeof result.scope === 'object' && !Array.isArray(result.scope) ? result.scope : {}
+      this.comparisonInvalidated = false
       this.sourceComparison = {
         comparison_id: result.comparison_id,
         workspace: this.workspaceRevision,
@@ -294,6 +296,10 @@ export const useSessionStore = defineStore('session', {
         status: result.status ?? null,
         verdict: result.verdict ?? '',
       }
+    },
+    /** 刷新/离开页面后旧对照令牌不可复用（仅标记提示，不保存旧证据、不自动计算）。 */
+    markComparisonExpired() {
+      this.comparisonInvalidated = true
     },
     /** @param {string|null} [comparisonId] */
     clearSourceComparison(comparisonId) {
@@ -490,6 +496,7 @@ export const useSessionStore = defineStore('session', {
         this.projectState = state
         this.clearQuestionContext()
         this.sourceComparison = null
+        this.comparisonInvalidated = false
         this.sourceRetestDraft = null
         this.simpleStepRequest = 0
         this.simpleStepTarget = 0

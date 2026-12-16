@@ -303,7 +303,7 @@ export interface SessionState {
   blackSpots: BlackSpots | null; crossValidation: JsonObject | null; comprehensive: JsonObject | null
   resultsWarnings: string[]; statusRequest: number; resultsRequest: number; projectRequest: number; previewRequest: number
   investigationRevision: number; selectedInvestigationId: string
-  sourceComparison: JsonObject | null; sourceRetestDraft: JsonObject | null; simpleStepRequest: number; simpleStepTarget: number
+  sourceComparison: JsonObject | null; comparisonInvalidated: boolean; sourceRetestDraft: JsonObject | null; simpleStepRequest: number; simpleStepTarget: number
   sampleCatalog: SampleInfo[]; sampleCatalogLoaded: boolean; sampleCatalogError: string
   sampleLastReport: string; sampleLastDetection: SampleDetection|null
 }
