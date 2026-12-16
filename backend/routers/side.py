@@ -85,7 +85,8 @@ def create(payload: Create, session=Depends(get_exclusive_session)):
     found = next((t for t in session.side_threads if t['quote']['scope'] == entry['public']['scope']
         and t['quote']['selection'] == entry['public']['selection']), None)
     if found:
-        return deepcopy(found)
+        # 复用已有线程也必须经同一核验/脱敏路径，避免篡改正文从 reopen 响应绕过。
+        return _public_thread(session, found, scope(session))
     if len(session.side_threads) >= core.MAX_THREADS:
         raise HTTPException(409, '本项目已达20个解释线程，请使用已有线程；新一轮调查可新建项目。')
     thread = {'id': uuid4().hex, 'quote': entry['public'], 'messages': [], 'requests': [],

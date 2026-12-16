@@ -128,6 +128,17 @@ class SecondRoundSyntheticQuoteTests(unittest.TestCase):
             self.assertEqual(shown['quote']['excerpt'], '')
             self.assertEqual(shown['quote']['title'], '未核验历史引用')
             self.assertIn('不能作为当前证据', shown['quote']['summary'])
+            # 同 selection 重新带入（POST 复用已有线程）也走同一核验/脱敏路径，且不覆盖持久化原线程。
+            reopened = fixture.client.post('/api/side/threads', headers=fixture.headers,
+                                           json={'context_id': card['id']})
+            self.assertEqual(reopened.status_code, 200, reopened.text)
+            reopened_body = reopened.json()
+            self.assertTrue(reopened_body.get('quote_unverified'))
+            self.assertEqual(reopened_body['quote_text_source'], 'unverified_historical')
+            self.assertEqual(reopened_body['quote']['excerpt'], '')
+            self.assertEqual(reopened_body['quote']['title'], '未核验历史引用')
+            self.assertNotIn('篡改正文', reopened.text)
+            self.assertEqual(fixture.session.side_threads[0]['quote']['excerpt'], tampered)
             # 发送仍被服务端 409 拒绝；不调用 LLM、不追加 requests/messages。
             before = deepcopy(fixture.session.side_threads[0])
             with patch('backend.side_chat.OpenAI', side_effect=AssertionError('LLM must not run')):
