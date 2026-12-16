@@ -9,7 +9,7 @@ import {toastErr,toastOk} from '../composables/useToast'
 const props=defineProps({id:{type:String,required:true}})
 const store=useSessionStore()
 const expanded=ref(false), snapshot=ref(null), rows=ref(null), tool=ref(null)
-const busy=ref(false), error=ref(''), selected=ref(null)
+const busy=ref(false), error=ref(''), selected=ref(null), busyRetry=ref(false)
 let version=0
 const names={get_data_summary:'数据统计',find_black_spots:'黑臭筛查',get_comprehensive_summary:'综合摘要',
   search_treatment_cases:'治理案例检索',analyze_video:'视频线索',cross_validate_video:'交叉印证',
@@ -17,7 +17,7 @@ const names={get_data_summary:'数据统计',find_black_spots:'黑臭筛查',get
 const statuses={succeeded:'完成',failed:'失败',skipped:'跳过'}
 async function request(action, apply) {
   const token=++version, workspace=store.workspaceRevision
-  busy.value=true;error.value=''
+  busy.value=true;error.value='';busyRetry.value=false
   try {
     const result=await action()
     if(token===version && workspace===store.workspaceRevision)apply(result)
@@ -25,6 +25,8 @@ async function request(action, apply) {
     if(token===version && workspace===store.workspaceRevision) {
       error.value=e.message
       if(e.status===409) {snapshot.value=null;rows.value=null;tool.value=null}
+      // 临时忙（会话仍被占用）保留可重试状态；真实过期（历史证据已过期/版本变化）不重试，提示重新生成。
+      busyRetry.value=e.status===409 && (e.payload?.detail||'').includes('当前会话正在处理任务')
     }
   } finally {if(token===version)busy.value=false}
 }
@@ -55,7 +57,7 @@ async function investigate(row) {
 }
 watch(()=>[props.id,store.workspaceRevision,store.status.analysis_revision,
   store.status.results_revision,store.status.target_water_class,store.chatRunning],()=>{
-  version++;busy.value=false;error.value='';snapshot.value=null;rows.value=null;tool.value=null
+  version++;busy.value=false;error.value='';busyRetry.value=false;snapshot.value=null;rows.value=null;tool.value=null
   if(expanded.value)load()
 })
 onBeforeUnmount(()=>{version++})
@@ -68,6 +70,7 @@ onBeforeUnmount(()=>{version++})
       <p v-if="store.chatRunning">任务执行中，结束后可核对证据。</p>
       <p v-if="busy" role="status">正在核对证据…</p>
       <p v-if="error" role="alert" class="warning">{{error}}</p>
+      <button v-if="busyRetry && !busy" type="button" class="retry-evidence" :disabled="store.chatRunning" @click="load">任务占用已结束，重新核对证据</button>
       <template v-if="snapshot">
         <p :class="{warning:snapshot.status!=='current'}"><strong>{{snapshot.status==='current'?'当前快照匹配':'历史证据已过期'}}</strong> · {{snapshot.notice}}</p>
         <p class="sub">{{snapshot.filename || '未提供文件名'}} · 数据版本 {{snapshot.data_version}} · 目标 {{snapshot.target_water_class}} 类<br />证据快照创建于 {{snapshot.created_at}}</p>

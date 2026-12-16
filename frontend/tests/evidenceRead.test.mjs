@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
 globalThis.localStorage={getItem:()=>null,setItem:()=>{},removeItem:()=>{}}
 const {api}=await import('../src/api/client.js')
 const busy=()=>new Response(JSON.stringify({detail:'当前会话正在处理任务，请完成后再重试'}),{status:409})
@@ -152,4 +153,40 @@ test('排队中的只读请求取消后不再发请求',async()=>{
   await first
   await assert.rejects(second,error=>error && error.name==='AbortError')
   assert.equal(started.filter(path=>path.includes('/river/playback')).length,0)
+})
+
+test('证据全族读接口持续忙时都只重试到上限并抛出原409，过期不重试，写确认不重试',async()=>{
+  for(const [name,call] of [
+    ['reportEvidence',()=>api.reportEvidence('controlled')],
+    ['evidenceRows',()=>api.evidenceRows('controlled','fact-1',0)],
+    ['evidenceRecord',()=>api.evidenceRecord('controlled',2)],
+    ['evidenceTool',()=>api.evidenceTool('controlled','tool-1')],
+    ['analysisCards',()=>api.analysisCards('controlled')],
+  ]){
+    let count=0
+    globalThis.fetch=async()=>{count++;return busy()}
+    await assert.rejects(call(),/正在处理/,name)
+    assert.equal(count,3,name+' 持续忙应重试至上限3次')
+    count=0
+    globalThis.fetch=async()=>{count++;return new Response(JSON.stringify({detail:'历史证据已过期，请重新分析生成当前证据。'}),{status:409})}
+    await assert.rejects(call(),/已过期/,name)
+    assert.equal(count,1,name+' 过期不重试')
+  }
+  let count=0
+  globalThis.fetch=async()=>{count++;return busy()}
+  await assert.rejects(api.confirmAnalysisCard('controlled','card-1',{}),/正在处理/)
+  assert.equal(count,1,'证据确认写操作不重试')
+})
+
+
+test('证据视图在临时忙失败后有明确恢复入口，且过期不显示“任务占用已结束”入口',async()=>{
+  const report=await readFile(new URL('../src/components/ReportEvidence.vue',import.meta.url),'utf8')
+  assert.match(report,/任务占用已结束，重新核对证据/)
+  assert.match(report,/busyRetry\.value=e\.status===409 && \(e\.payload\?\.detail\|\|''\)\.includes\('当前会话正在处理任务'\)/)
+  // 过期证据的错误文案不含“当前会话正在处理任务”，不会显示临时忙恢复入口
+  assert.equal('历史证据已过期，请重新分析生成当前证据。'.includes('当前会话正在处理任务'),false)
+  const cards=await readFile(new URL('../src/components/AnalysisCards.vue',import.meta.url),'utf8')
+  assert.match(cards,/重试加载卡片/)
+  assert.match(cards,/重新读取该证据/)
+  assert.match(cards,/async function retryInline/)
 })

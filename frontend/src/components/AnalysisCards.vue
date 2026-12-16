@@ -233,6 +233,13 @@ async function toggleInline(ref: ResolvedRef): Promise<void> {
     state.loading = false
   }
 }
+async function retryInline(ref: ResolvedRef): Promise<void> {
+  const state = ensureInline(ref)
+  state.text = ''
+  state.error = ''
+  state.open = false
+  await toggleInline(ref)
+}
 async function openVideoFrame(ref: ResolvedRef): Promise<void> {
   const frameId = ref.frame_id, analysisRevision = store.status.analysis_revision
   if (typeof frameId !== 'number' || !Number.isInteger(frameId) || frameId<0 || !ref.video_revision) return
@@ -488,6 +495,7 @@ onBeforeUnmount(() => { disposed = true; loadToken += 1; previewToken += 1 })
               <div v-if='inlineFor(ref).open' class='ac-inline'>
                 <p v-if='inlineFor(ref).loading' class='ac-note'>加载中…</p>
                 <p v-else-if='inlineFor(ref).error' class='ac-error'>{{ inlineFor(ref).error }}</p>
+                <button v-if='inlineFor(ref).error && !inlineFor(ref).loading' type='button' class='ac-link ac-retry-inline' :disabled='!canQuery' @click='retryInline(ref)'>重新读取该证据</button>
                 <pre v-else class='ac-pre'>{{ inlineFor(ref).text }}</pre>
               </div>
             </li>
