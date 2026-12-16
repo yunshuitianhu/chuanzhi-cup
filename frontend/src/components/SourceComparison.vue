@@ -392,15 +392,24 @@ function restoreDraftInputs(){
   form.confirmed=false
   recoveryDraft.value=null
   recoveryBlocked.value=false
-  // 恢复后把同一份输入写到当前 scope（同一预警/CSV），随后组件重建/刷新仍能找回同一份输入（不恢复确认）。
-  if(store.workspaceRevision)saveComparisonInputs(inputStorage(),scopeKey.value,draftInputs())
+  restoredDraft=JSON.stringify(draftInputs())
+  // 恢复后把同一份输入写到与读取一致的 scope（同一预警/CSV；bootstrap 前用 epoch 计数 scope），随后组件按同 scope 读回。
+  const persistScope=effectiveScope()
+  if(persistScope)saveComparisonInputs(inputStorage(),persistScope,draftInputs())
 }
 function dismissRecovery(){recoveryDismissed=true;clearComparisonInputs(inputStorage());recoveryDraft.value=null;recoveryNotice.value=null}
 let clearOnUnmount=false,recoveryDismissed=false
+// 与 savedDraft 一致的“实际草稿 scope”：bootstrap 前 workspaceRevision=0 时用 sessionStorage 单调计数替换第0位。
+function effectiveScope(){
+  if(store.workspaceRevision)return scopeKey.value
+  let n=0;try{n=Number(inputStorage()?.getItem('wq:revision-epoch'))||0}catch{n=0}
+  if(!n)return scopeKey.value
+  try{const cur=JSON.parse(scopeKey.value);cur[0]=n;return JSON.stringify(cur)}catch{return scopeKey.value}
+}
 function savedDraft(){const storage=inputStorage();let scope=scopeKey.value;
-  // 刷新后首次 bootstrap 完成前 workspaceRevision 可能仍为 0：此时按 sessionStorage 里单调计数（每次 adoptProject +1）构造候选 scope 再读取，避免把刚恢复的草稿判为“换了项目”而丢弃。
+  // 刷新后首次 bootstrap 完成前 workspaceRevision 可能仍为 0：按 sessionStorage 单调计数（每次 adoptProject +1）构造同格式候选 scope；两个候选都读，只取同格式、同预警/同CSV 的草稿。
   if(!store.workspaceRevision){let n=0;try{n=Number(storage?.getItem('wq:revision-epoch'))||0}catch{n=0}
-    if(n>0){const cur=JSON.parse(scope);cur[0]=n;scope=JSON.stringify(cur)}}
+    if(n>0){const cur=JSON.parse(scope);cur[0]=n;const alt=JSON.stringify(cur);const hit=loadComparisonInputs(storage,alt);if(hit)return hit}}
   return loadComparisonInputs(storage,scope)}
 const recoveryDraft=ref(null)
 const recoveryBlocked=ref(false)
@@ -409,6 +418,8 @@ const recoveryRendered=computed(()=>recoveryNotice.value||RECOVERY_COPY)
 // 恢复提示只反映“存在可恢复的同范围草稿”，恢复或结果生成后自动隐藏。
 const recoveryVisible=computed(()=>!!(recoveryDraft.value||recoveryNotice.value))
 const recoveryBlockedText='当前已选择候选或已填写参数，未自动填入上次草稿（避免混选或覆盖）；请先清空当前选择/输入后再点上方按钮恢复，或选择“不再提示”关闭。'
+// 刚恢复过的同一份草稿不再立即重亮提示（直到用户清空全部输入或换范围）。
+let restoredDraft=null
 function refreshRecovery(){if(!recoveryDismissed&&!store.sourceComparison&&!result.value)recoveryDraft.value=savedDraft();else if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null}
 onMounted(()=>{
   // 仅在已有同范围输入草稿时提示；不恢复令牌/结果/确认，也不会自动运行。
@@ -416,20 +427,21 @@ onMounted(()=>{
   refreshRecovery()
 })
 // 草稿可能在组件挂载之后才写入（如预览返回、阈值变化后 flush），或 scope 变化使旧草稿失效：随 scope 与来源重新读取，“点过不再提示”后保持关闭。
-watch([scopeKey,()=>store.sourceComparison,result],()=>{if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null;else if(!recoveryDraft.value)refreshRecovery()},{flush:'sync'})
+watch([scopeKey,()=>store.sourceComparison,result],()=>{if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null;else if(!recoveryDraft.value&&JSON.stringify(draftInputs())!==restoredDraft)refreshRecovery()},{flush:'sync'})
 // 用户清空自己填的输入后，“未恢复”提示自动收起，恢复按钮可再次尝试（草稿仍在时）。
 watch(draftInputs,value=>{if(recoveryBlocked.value&&!value&&!candidateRows.value.some(row=>row.selected))recoveryBlocked.value=false},{flush:'post'})
 // 只在表单草稿真正变化时写入（或清除）本地输入草稿；“已提交过有效对照”时不再重写草稿，避免卸载/重建同名组件时互相覆盖删除。
 watch(draftInputs,(value,prev)=>{
   if(prev===undefined||submitting.value)return
-  if(result.value||store.sourceComparison){saveComparisonInputs(inputStorage(),scopeKey.value,null);return}
-  saveComparisonInputs(inputStorage(),scopeKey.value,value)
-  if(value&&!recoveryDismissed&&!recoveryDraft.value)refreshRecovery()
+  if(result.value||store.sourceComparison){saveComparisonInputs(inputStorage(),effectiveScope(),null);return}
+  saveComparisonInputs(inputStorage(),effectiveScope(),value)
+  if(!value)restoredDraft=null
+  if(value&&!recoveryDismissed&&!recoveryDraft.value&&JSON.stringify(value)!==restoredDraft)refreshRecovery()
 }, {deep:true, flush:'post'})
 watch(result,value=>{recordQuery.value='';showAllIds.value=false;if(value)recoveryNotice.value=null})
 onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
   // 卸载：只补充保存已有输入；草稿已经为空时不调用保存（保存空值会删除刚写入的同 scope 草稿，如隐藏/重建组件时）。
-  if(!result.value&&store.sourceComparison==null&&!clearOnUnmount){const d=draftInputs();if(d)saveComparisonInputs(inputStorage(),scopeKey.value,d)}})
+  if(!result.value&&store.sourceComparison==null&&!clearOnUnmount){const d=draftInputs();if(d)saveComparisonInputs(inputStorage(),effectiveScope(),d)}})
 </script>
 <template>
   <section id="source-comparison" class="source-comparison" aria-label="确认后同批情景对照">
