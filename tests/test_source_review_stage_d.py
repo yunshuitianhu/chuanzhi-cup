@@ -1164,5 +1164,198 @@ class SourceReviewStageDTests(unittest.TestCase):
                             for m in clean.messages))
 
 
+    # ---------------- 第二轮专项加固 A1/A2/A3 ----------------
+    def test_second_round_a1_model_status_uses_production_fields_and_preserves_zero(self):
+        self.build_analytic_session(300.)
+        preview = self.stage_a_preview()
+        card = self.create_review('candidates', **self.candidate_selector(preview)).json()
+        snapshot = self.review(card)
+        model = snapshot['evidence']['model_status']
+        self.assertIs(model['available'], True)
+        self.assertIs(model['ready'], True)
+        self.assertIs(model['present'], True)
+        self.assertIs(model['has_hydro'], True)
+        self.assertIs(model['has_wq'], True)
+        self.assertIs(model['steady_hydro'], True)
+        self.assertEqual(model['tidal_amplitude_m'], 0.0)
+        self.assertIs(model['wq_source']['available'], True)
+        self.assertIs(model['wq_source']['ready'], True)
+        self.assertEqual(model['wq_source']['source_start_h'], 0.03)
+        # No model: false flags, missing tidal stays None (not fabricated 0.0).
+        self._new_session()
+        self.build_analytic_session(300.)
+        self.session.river_state = None
+        preview2 = self.stage_a_preview()
+        card2 = self.create_review('candidates', **self.candidate_selector(preview2)).json()
+        model2 = self.review(card2)['evidence']['model_status']
+        self.assertIs(model2['available'], False)
+        self.assertIs(model2['ready'], False)
+        self.assertIs(model2['steady_hydro'], False)
+        self.assertIsNone(model2['tidal_amplitude_m'])
+        self.assertIs(model2['wq_source']['available'], False)
+        self.assertIs(model2['wq_source']['ready'], False)
+
+    def test_second_round_a2_comparison_fields_map_contrast_groups_projection_hydro(self):
+        result = {
+            'stage': 'source-comparison', 'version': 'source-comparison-v1',
+            'comparison_id': 'a' * 32,
+            'scope': {'project_id': None, 'analysis_revision': 0, 'results_revision': 0,
+                      'data_version': 'a' * 64},
+            'synthetic': True, 'status': 'ambiguous', 'outcome': 'multiple_compatible',
+            'verdict': 'vl', 'conclusion': 'cl', 'baseline_retained': True, 'tied': True,
+            'compatible_labels': ['零负荷', '当前源', '备选1', '备选2'],
+            'relative_groups': [
+                {'group_id': 1, 'labels': ['零负荷', '当前源'], 'tied': True, 'rmse_spread_mgL': 0.05},
+                {'group_id': 2, 'labels': ['备选1'], 'tied': False},
+            ],
+            'scenarios': [
+                {'label': '零负荷', 'role': 'baseline', 'rmse_mgL': 0.30, 'within': True,
+                 'delta_rmse_vs_baseline_mgL': 0.0, 'relative_improvement_mgL': 0.0},
+                {'label': '当前源', 'role': 'current_source', 'rmse_mgL': 0.35, 'within': True,
+                 'delta_rmse_vs_baseline_mgL': 0.05, 'relative_improvement_mgL': -0.05},
+                {'label': '备选1', 'role': 'candidate', 'candidate_id': 'c1',
+                 'candidate_name': '受控候选1', 'rmse_mgL': 0.50, 'within': True,
+                 'requested_m': 180.0, 'effective_m': 150.0,
+                 'delta_rmse_vs_baseline_mgL': 0.20, 'relative_improvement_mgL': -0.20},
+                {'label': '备选2', 'role': 'candidate', 'candidate_id': 'c2',
+                 'candidate_name': '受控候选2', 'rmse_mgL': 0.90, 'within': False,
+                 'requested_m': 300.0, 'effective_m': 300.0,
+                 'delta_rmse_vs_baseline_mgL': 0.60, 'relative_improvement_mgL': -0.60},
+            ],
+            'compatible_scenarios': [
+                {'label': '零负荷', 'role': 'baseline', 'rmse_mgL': 0.30, 'within': True},
+                {'label': '备选1', 'role': 'candidate', 'candidate_id': 'c1', 'rmse_mgL': 0.50, 'within': True},
+            ],
+            'assumptions': {
+                'candidates': [
+                    {'candidate_id': 'c1', 'projected_chainage_m': 150.0,
+                     'requested_chainage_m': 180.0, 'position_edited': True},
+                    {'candidate_id': 'c2', 'projected_chainage_m': 300.0,
+                     'requested_chainage_m': 300.0, 'position_edited': False},
+                ],
+                'time': {'sample_time_declared': True},
+                'flow_direction': {'confirmed': True},
+            },
+            'contrast': {'record_id': 7, 'time_h': 0.5, 'chainage_m': 150.0,
+                         'measured_mgL': 0.30, 'spread_mgL': 0.25,
+                         'values': [{'label': '零负荷', 'mgL': 0.0},
+                                    {'label': '当前源', 'mgL': 0.25},
+                                    {'label': '备选1', 'mgL': 0.10}]},
+            'model_conditions': {
+                'digest': 'b' * 64, 'grid_nodes': 81, 'fixed_conditions': '受控条件',
+                'hydro': {'engine': 'controlled_engine', 'tidal_amplitude_m': 0.0,
+                          'discharge_m3s': 2.0, 'depth_m': 1.0, 'width_m': 8.0, 'length_m': 600.0},
+            },
+            'evidence': {'matched': 4, 'excluded': 0, 'metric': 'ammonia',
+                         'matched_set_digest': 'c' * 64, 'matched_record_ids': []},
+            'tolerance': {'mgL': 0.6, 'basis': '受控测试', 'absolute_fit_assessed': False,
+                          'absolute_fit_basis_recorded': False},
+            'reference': {'direction_confirmed': True, 'config': {'confirmed': True},
+                          'sample_time_declared': True},
+            'quality_control': {'matched_review_record_ids': []},
+        }
+        with patch('backend.source_review._load_stage_b', return_value=result):
+            response = self.create_review('comparison', comparison_id=result['comparison_id'])
+            self.assertEqual(response.status_code, 200, response.text)
+            snapshot = self.review(response.json())
+        evidence = snapshot['evidence']
+        contrast = evidence['contrast']
+        self.assertEqual(contrast['record_id'], 7)
+        self.assertEqual(contrast['relative_time_h'], 0.5)
+        self.assertEqual(contrast['chainage_m'], 150.0)
+        self.assertEqual(contrast['spread_mgL'], 0.25)
+        self.assertEqual([(item['label'], item['predicted_mgL']) for item in contrast['values']],
+                         [('零负荷', 0.0), ('当前源', 0.25), ('备选1', 0.10)])
+        by_label = {item['label']: item for item in evidence['scenarios']}
+        self.assertEqual([by_label[label]['relative_group_id'] for label in ('零负荷', '当前源', '备选1', '备选2')],
+                         [1, 1, 2, None])
+        self.assertEqual(by_label['备选1']['projected_chainage_m'], 150.0)
+        self.assertEqual(by_label['备选2']['projected_chainage_m'], 300.0)
+        self.assertIsNone(by_label['零负荷']['projected_chainage_m'])
+        self.assertIsNone(by_label['当前源']['projected_chainage_m'])
+        self.assertEqual(by_label['备选1']['requested_m'], 180.0)
+        self.assertEqual(by_label['备选2']['requested_m'], 300.0)
+        self.assertEqual(by_label['零负荷']['delta_rmse_vs_baseline_mgL'], 0.0)
+        self.assertEqual(by_label['零负荷']['relative_improvement_mgL'], 0.0)
+        compatibility = {item['label']: item for item in evidence['compatible_scenarios']}
+        self.assertEqual(compatibility['零负荷']['relative_group_id'], 1)
+        self.assertEqual(compatibility['备选1']['relative_group_id'], 2)
+        hydro = evidence['model_conditions']['hydro']
+        self.assertEqual(hydro['engine'], 'controlled_engine')
+        self.assertEqual(hydro['tidal_amplitude_m'], 0.0)
+        self.assertEqual(hydro['discharge_m3s'], 2.0)
+        self.assertEqual(hydro['depth_m'], 1.0)
+        self.assertEqual(hydro['width_m'], 8.0)
+        self.assertEqual(hydro['length_m'], 600.0)
+        # 实际生产端同批对照也携带真实配置/水动力值，缺失流量为 null 而非猜测 0。
+        self._new_session()
+        model = self.build_analytic_session(300.)
+        model.hydro_result.params['upstream_flow_m3s'] = 2.0
+        preview = self.stage_a_preview()
+        actual = self.stage_b_compare(preview, tolerance=100.)
+        actual_hydro = actual['model_conditions']['hydro']
+        self.assertEqual(actual_hydro['tidal_amplitude_m'], 0.0)
+        self.assertEqual(actual_hydro['discharge_m3s'], 2.0)
+        self.assertEqual(actual_hydro['depth_m'], 1.0)
+        self.assertEqual(actual_hydro['width_m'], 8.0)
+        self.assertEqual(actual_hydro['length_m'], 600.0)
+        actual_card = self.create_review('comparison', comparison_id=actual['comparison_id']).json()
+        actual_review = self.review(actual_card)
+        self.assertEqual(actual_review['evidence']['model_conditions']['hydro'], actual_hydro)
+        self.assertEqual(actual_review['evidence']['contrast']['values'][0]['predicted_mgL'],
+                         actual['contrast']['values'][0]['mgL'])
+
+    def test_second_round_a3_retest_fields_preserve_zero_and_missing(self):
+        b = self.prepare_b(tolerance=100.)
+        preview = self.retest_preview(b['comparison_id'])
+        entry = self.session._source_retest_previews[preview['preview_id']]
+        result = entry['result']
+        zero = next(item for item in result['hypotheses'] if item['hypothesis_id'] == 'zero_load')
+        zero['predicted_mgL'] = 0.0
+        suggestion = result['retest_suggestions'][0]
+        suggestion['predicted_mgL']['zero_load'] = 0.0
+        suggestion['predicted_spread_mgL'] = 0.25
+        suggestion['location']['chainage_m'] = 150.0
+        suggestion['control'].update({'chainage_m': None, 'fixed_upstream_point': False,
+                                      'fixed_distance': False})
+        suggestion['relative_time']['model_relative_time_h'] = 0.5
+        suggestion['relative_time']['window_h'] = [0.45, 0.55]
+        suggestion['relative_time']['time_basis']['sample_time_declared'] = False
+        result['prediction_basis']['outside_observed_time_window'] = False
+        result['prediction_available'] = True
+        result['comparison_summary'].update({'baseline_retained': True, 'tied': True,
+                                             'compatible_labels': ['零负荷', '当前源']})
+        card = self.create_review('retest', preview_id=preview['preview_id']).json()
+        snapshot = self.review(card)
+        evidence = snapshot['evidence']
+        self.assertIs(evidence['prediction_available'], True)
+        basis = evidence['prediction_basis']
+        for key in ('comparison_id', 'input_fingerprint', 'matched_set_digest',
+                    'model_conditions_digest', 'time_grid_digest', 'space_grid_digest',
+                    'prediction_output_semantics'):
+            self.assertIsNotNone(basis.get(key), key)
+        self.assertIs(basis['outside_observed_time_window'], False)
+        hypotheses = {item['hypothesis_id']: item for item in evidence['hypotheses']}
+        self.assertEqual(hypotheses['zero_load']['predicted_mgL'], 0.0)
+        self.assertEqual(hypotheses['zero_load']['delta_rmse_vs_baseline_mgL'], 0.0)
+        self.assertEqual(hypotheses['zero_load']['rmse_mgL'], hypotheses['zero_load']['rmse_mgL'])
+        self.assertIs(hypotheses['zero_load']['baseline_retained'], True)
+        self.assertIsNotNone(hypotheses['zero_load']['relative_group'])
+        suggestion_review = evidence['retest_suggestions'][0]
+        self.assertEqual(suggestion_review['location']['chainage_m'], 150.0)
+        self.assertEqual(suggestion_review['predicted_mgL']['zero_load'], 0.0)
+        self.assertEqual(suggestion_review['predicted_spread_mgL'], 0.25)
+        self.assertIsNone(suggestion_review['control']['chainage_m'])
+        self.assertIs(suggestion_review['control']['fixed_upstream_point'], False)
+        self.assertIs(suggestion_review['control']['fixed_distance'], False)
+        self.assertEqual(suggestion_review['relative_time']['model_relative_time_h'], 0.5)
+        self.assertEqual(suggestion_review['relative_time']['window_h'], [0.45, 0.55])
+        self.assertIs(suggestion_review['relative_time']['time_basis']['sample_time_declared'], False)
+        self.assertIs(snapshot['flags']['baseline_retained'], True)
+        self.assertIs(snapshot['flags']['tied'], True)
+        self.assertIs(snapshot['flags']['time_unconfirmed'], True)
+        self.assertIn('零负荷', snapshot['flags']['compatible_labels'])
+
+
 if __name__ == '__main__':
     unittest.main()

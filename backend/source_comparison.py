@@ -167,6 +167,12 @@ def _model_state_snapshot(session):
         'hydro': {
             'engine': hydro_info['engine'] if hydro_info else None,
             'tidal_amplitude_m': hydro_info['tidal_amplitude_m'] if hydro_info else None,
+            # 以下均来自真实模型配置/水动力参数；缺失保留 None，不填猜测值，也不把 0 当缺失。
+            'discharge_m3s': (_num((getattr(hydro, 'params', {}) or {}).get('upstream_flow_m3s'))
+                              if hydro is not None else None),
+            'depth_m': _num(getattr(config, 'depth_avg_m', None)) if config is not None else None,
+            'width_m': _num(getattr(config, 'width_avg_m', None)) if config is not None else None,
+            'length_m': _num(getattr(config, 'length_m', None)) if config is not None else None,
         },
         'wq_params': wq_params,
     }

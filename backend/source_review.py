@@ -288,16 +288,21 @@ def _candidate_review(session, selector):
             'issues': _list_clip(reference.get('issues'), 12, 300),
         },
         'model_status': {
-            'available': model.get('available') is True,
-            'ready': model.get('ready') is True,
+            # 阶段A生产端 _model_state 顶层键是 present/initialized/...；ready 在 wq_source 子字典。
+            'available': model.get('present') is True,
+            'ready': (model.get('wq_source') or {}).get('ready') is True,
+            'present': model.get('present') is True,
+            'initialized': model.get('initialized') is True,
             'has_hydro': model.get('has_hydro') is True,
             'has_wq': model.get('has_wq') is True,
             'steady_hydro': model.get('steady_hydro') is True,
+            'tidal_amplitude_m': _num(model.get('tidal_amplitude_m')),
             'velocity_source': _clip(model.get('velocity_source'), 200),
             'wq_source': _safe({
                 key: (model.get('wq_source') or {}).get(key)
-                for key in ('available', 'ready', 'chainage_range', 'load_kg', 'source_start_h',
-                            'duration_min', 'simulation_hours')
+                for key in ('available', 'ready', 'source_mode', 'pollutant_type', 'chainage_range',
+                            'load_kg', 'chainage_m', 'source_start_h', 'duration_min',
+                            'simulation_hours', 'output_interval_s', 'wq_refinement')
             }),
         },
         'warning_position': _safe(result.get('warning_position')),
@@ -445,26 +450,62 @@ def _comparison_review(session, selector):
     scenarios = result.get('scenarios') or []
     if not (result.get('status') and result.get('outcome') and isinstance(evidence_src, dict)):
         raise HTTPException(409, '同批对照快照字段不完整或已损坏，请重新运行并确认同批对照。')
+    candidate_by_id = {
+        item.get('candidate_id'): item for item in (assumptions.get('candidates') or [])
+        if isinstance(item, dict) and item.get('candidate_id')
+    }
+    group_by_label = {}
+    for group in (result.get('relative_groups') or [])[:10]:
+        if isinstance(group, dict):
+            for label in group.get('labels') or []:
+                if isinstance(label, str) and label not in group_by_label:
+                    group_by_label[label] = group.get('group_id')
     bounded_scenarios = []
     for item in scenarios[:10]:
         if not isinstance(item, dict):
             continue
+        candidate = candidate_by_id.get(item.get('candidate_id')) if item.get('candidate_id') else None
+        projected = item.get('projected_chainage_m')
+        if projected is None and candidate is not None:
+            projected = candidate.get('projected_chainage_m')
+        requested = item.get('requested_m')
+        if requested is None and candidate is not None:
+            requested = candidate.get('requested_chainage_m')
+        label = _clip(item.get('label'), 200)
+        group_id = item.get('relative_group_id')
+        if group_id is None:
+            group_id = group_by_label.get(item.get('label'))
         bounded_scenarios.append({
-            'label': _clip(item.get('label'), 200),
+            'label': label,
             'role': _clip(item.get('role'), 60),
             'candidate_id': _clip(item.get('candidate_id'), 120) or None,
             'candidate_name': _clip(item.get('candidate_name'), 160) or None,
             'source_kind_label': _clip(item.get('source_kind_label'), 120) or None,
-            'requested_m': _num(item.get('requested_m')),
+            'requested_m': _num(requested),
             'effective_m': _num(item.get('effective_m')),
-            'projected_chainage_m': _num(item.get('projected_chainage_m')),
+            'projected_chainage_m': _num(projected),
             'rmse_mgL': _num(item.get('rmse_mgL')),
             'rmse_unit': 'mg/L',
             'matched_n': item.get('matched_n', evidence_src.get('matched')),
             'delta_rmse_vs_baseline_mgL': _num(item.get('delta_rmse_vs_baseline_mgL')),
             'relative_improvement_mgL': _num(item.get('relative_improvement_mgL')),
             'within': item.get('within') is True,
-            'relative_group_id': item.get('relative_group_id'),
+            'relative_group_id': group_id,
+        })
+    compatible_scenarios = []
+    for item in result.get('compatible_scenarios') or []:
+        if not isinstance(item, dict):
+            continue
+        group_id = item.get('relative_group_id')
+        if group_id is None:
+            group_id = group_by_label.get(item.get('label'))
+        compatible_scenarios.append({
+            'label': _clip(item.get('label'), 200),
+            'role': _clip(item.get('role'), 60),
+            'candidate_id': _clip(item.get('candidate_id'), 120) or None,
+            'rmse_mgL': _num(item.get('rmse_mgL')),
+            'within': item.get('within') is True,
+            'relative_group_id': group_id,
         })
     groups = []
     for group in (result.get('relative_groups') or [])[:10]:
@@ -477,16 +518,30 @@ def _comparison_review(session, selector):
             })
     contrast = result.get('contrast')
     if isinstance(contrast, dict):
+        contrast_values = []
+        for item in (contrast.get('values') or [])[:20]:
+            if not isinstance(item, dict):
+                continue
+            raw_value = item.get('predicted_mgL') if 'predicted_mgL' in item else item.get('mgL')
+            contrast_values.append({
+                'label': _clip(item.get('label'), 200),
+                'predicted_mgL': _num(raw_value),
+                'role': _clip(item.get('role'), 60) or None,
+            })
         contrast_b = {
             'record_id': contrast.get('record_id'),
             'relative_time_h': _num(contrast.get('time_h')),
             'chainage_m': _num(contrast.get('chainage_m')),
+            'measured_mgL': _num(contrast.get('measured_mgL')),
             'spread_mgL': _num(contrast.get('spread_mgL')),
-            'values': _bounded_records(contrast.get('values'), {'label', 'predicted_mgL', 'role'}),
+            'values': contrast_values,
             'notice': _clip(contrast.get('notice'), 500),
         }
     else:
         contrast_b = None
+    hydro_conditions = (result.get('model_conditions') or {}).get('hydro')
+    if not isinstance(hydro_conditions, dict):
+        hydro_conditions = {}
     evidence = {
         'stage': 'comparison',
         'stage_version': result.get('version'),
@@ -522,8 +577,7 @@ def _comparison_review(session, selector):
         'baseline_retained': result.get('baseline_retained') is True,
         'tied': result.get('tied') is True,
         'compatible_labels': _list_clip(result.get('compatible_labels') or [], 10, 200),
-        'compatible_scenarios': _bounded_records(result.get('compatible_scenarios'),
-                                                  {'label', 'role', 'candidate_id', 'rmse_mgL', 'within', 'relative_group_id'}),
+        'compatible_scenarios': compatible_scenarios,
         'relative_groups': groups,
         'grouping_rule': _clip(result.get('grouping_rule'), 120),
         'grouping_rule_label': _clip(result.get('grouping_rule_label'), 500),
@@ -586,8 +640,12 @@ def _comparison_review(session, selector):
             'grid_nodes': (result.get('model_conditions') or {}).get('grid_nodes'),
             'fixed_conditions': _clip((result.get('model_conditions') or {}).get('fixed_conditions'), 600),
             'hydro': _safe({
-                key: ((result.get('model_conditions') or {}).get('hydro') or {}).get(key)
-                for key in ('tidal_amplitude_m', 'discharge_m3s', 'depth_m', 'width_m', 'length_m')
+                'engine': _clip(hydro_conditions.get('engine'), 80) or None,
+                'tidal_amplitude_m': _num(hydro_conditions.get('tidal_amplitude_m')),
+                'discharge_m3s': _num(hydro_conditions.get('discharge_m3s')),
+                'depth_m': _num(hydro_conditions.get('depth_m')),
+                'width_m': _num(hydro_conditions.get('width_m')),
+                'length_m': _num(hydro_conditions.get('length_m')),
             }),
         },
         'scenarios': bounded_scenarios,
@@ -819,12 +877,20 @@ def _retest_review_payload(session, preview_id=None, task_id=None):
             },
         }
         local_note = '任务草稿可能含用户编辑，仅作待核对材料；来源快照仍是服务端签发证据，复核不会保存或覆盖任务。'
+    predicted_by_hypothesis = {}
+    for suggestion in suggestions:
+        if isinstance(suggestion, dict) and isinstance(suggestion.get('predicted_mgL'), dict):
+            for hid, value in suggestion['predicted_mgL'].items():
+                if isinstance(hid, str) and hid not in predicted_by_hypothesis:
+                    predicted_by_hypothesis[hid] = _num(value)
     bounded_hypotheses = []
     for item in hypotheses[:10]:
         if not isinstance(item, dict):
             continue
+        hid = _clip(item.get('hypothesis_id'), 120)
+        predicted = _num(item.get('predicted_mgL')) if 'predicted_mgL' in item else predicted_by_hypothesis.get(hid)
         bounded_hypotheses.append({
-            'hypothesis_id': _clip(item.get('hypothesis_id'), 120),
+            'hypothesis_id': hid,
             'label': _clip(item.get('label'), 200),
             'display_label': _clip(item.get('display_label'), 300),
             'role': _clip(item.get('role'), 60),
@@ -834,6 +900,7 @@ def _retest_review_payload(session, preview_id=None, task_id=None):
             'relative_group': _safe(item.get('relative_group')),
             'rmse_mgL': _num(item.get('rmse_mgL')),
             'delta_rmse_vs_baseline_mgL': _num(item.get('delta_rmse_vs_baseline_mgL')),
+            'predicted_mgL': predicted,
             'within_user_rmse_threshold': item.get('within_user_rmse_threshold') is True,
             'support': _list_clip(item.get('support'), 20, 800),
             'counterevidence': _list_clip(item.get('counterevidence'), 20, 900),
