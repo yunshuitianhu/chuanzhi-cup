@@ -11,7 +11,7 @@ from .agent.loop import BASE_URL, MODEL_NAME, TIMEOUT, _sse
 from .agent.progress import AgentStopped
 from .agent.error_text import model_error_message
 from .project_codec import _scrubber
-from .text_sources import MAX_QUOTE
+from .text_sources import MAX_QUOTE, MAX_SOURCE_REVIEW_QUOTE
 from water_quality_mcp.src.water_quality_mcp.config import resolve_api_key
 from water_quality_mcp.src.water_quality_mcp.agent_safety import validate_citations
 
@@ -43,7 +43,8 @@ def validate_threads(threads):
             if not isinstance(quote.get('excerpt'), str) or len(quote['excerpt']) > MAX_QUOTE:
                 raise ValueError('侧边问答引用文本无效')
         elif quote.get('excerpt') is not None:
-            if not isinstance(quote['excerpt'], str) or len(quote['excerpt']) > MAX_QUOTE:
+            limit = MAX_SOURCE_REVIEW_QUOTE if quote.get('kind') == 'source_review' else MAX_QUOTE
+            if not isinstance(quote['excerpt'], str) or len(quote['excerpt']) > limit:
                 raise ValueError('侧边问答引用文本无效')
         if (not isinstance(quote.get('scope'), dict) or not isinstance(quote['scope'].get('data_version'), str)
                 or not re.fullmatch('[0-9a-f]{64}',quote['scope']['data_version'])):
@@ -120,6 +121,11 @@ def check_quote(session, quote):
     kind = quote.get('kind')
     if kind == 'source_review':
         from .source_review import validate_source_review
+        persisted_excerpt = quote.get('excerpt')
+        if (persisted_excerpt is not None
+                and (not isinstance(persisted_excerpt, str)
+                     or len(persisted_excerpt) > MAX_SOURCE_REVIEW_QUOTE)):
+            raise HTTPException(409, '来源复核卡片文本超出上限或格式无效；请重新在当前页面带入 AI 复核。')
         review = validate_source_review(session, quote['selection'])
         # persisted 侧线程卡片的文案必须与服务器重算快照一致；不接受仅 selection 摘要合法但正文被篡改。
         for key in ('title', 'summary', 'notice', 'excerpt'):
@@ -130,6 +136,10 @@ def check_quote(session, quote):
                 'selection': review['selection'], 'scope': quote['scope'],
                 'payload': {'source_review': review}, 'catalog': {}}
     if kind == 'text_quote':
+        persisted_excerpt = quote.get('excerpt')
+        if (not isinstance(persisted_excerpt, str) or len(persisted_excerpt) > MAX_QUOTE
+                or persisted_excerpt != quote['selection'].get('text')):
+            raise HTTPException(409, '该文字引用原文与选择不一致或超出上限，请重新选择当前文字后提问。')
         return select_text(session, TextContext(kind='text_quote', **quote['selection'], **fields))
     if kind == 'video_frame':
         return _video(session, VideoContext(kind='video_frame', **quote['selection'], **fields))

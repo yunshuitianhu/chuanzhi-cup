@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from .question_context import _safe, scope as context_scope
 from .report_evidence import _digest
+from .text_sources import MAX_SOURCE_REVIEW_QUOTE
 
 REVIEW_VERSION = 'source-review-v1'
 STAGE_LABELS = {
@@ -106,6 +107,18 @@ def _uuid_text(value):
 def _clip(value, limit):
     text = str('' if value is None else value).strip()
     return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+def _review_excerpt(lines):
+    """卡片摘要上限与持久化校验统一；超限时显式标记，完整有界证据仍在快照字段中。"""
+    text = '\n'.join(lines)
+    if len(text) <= MAX_SOURCE_REVIEW_QUOTE:
+        return text, False
+    marker = '\n…（卡片摘要在上限内截断；完整有界证据仍保存在只读复核快照的 evidence、gaps、next_actions、safe_summary 字段）'
+    available = MAX_SOURCE_REVIEW_QUOTE - len(marker)
+    if available < 1:
+        return marker[:MAX_SOURCE_REVIEW_QUOTE], True
+    return text[:available].rstrip() + marker, True
 
 
 def _num(value):
@@ -374,7 +387,7 @@ def _candidate_review(session, selector):
     title = f"阶段A候选清单复核 · 预警 #{warning.get('sample_id')} · {len(bounded_candidates)} 个候选"
     summary = (f"{'仿真/合成示例；' if synthetic else ''}候选 {len(bounded_candidates)} 个；缺参/补资料 {len(bounded_missing)} 项；"
                f"资料线索仅作查阅。只读快照，不重新计算或保存。")
-    excerpt = '\n'.join(
+    excerpt, truncated = _review_excerpt(
         ['阶段A候选复核摘要（服务端只读快照）', f"数据身份：{'synthetic 仿真/合成示例，不关联真实企业、排口或责任' if synthetic else '非仿真（仍需现场核实）'}",
          f"预警：#{warning.get('sample_id')} · {_clip(warning.get('time'), 80)} · {_clip(warning.get('grade'), 80)}",
          f"候选：{len(bounded_candidates)} 个；状态：{summary_text}",
@@ -387,7 +400,7 @@ def _candidate_review(session, selector):
         'flags': flags, 'gaps': _list_clip(gaps, 25, 800),
         'next_actions': next_actions[:20], 'safe_summary': _list_clip(safe_summary, 10, 1000),
         'title': _clip(title, 300), 'summary': _clip(summary, 1500),
-        'notice': NOTICE, 'excerpt': _clip(excerpt, 8000),
+        'notice': NOTICE, 'excerpt': excerpt, 'excerpt_truncated': truncated,
         'path': '/simple', 'anchor': 'source-candidates',
     }
 
@@ -668,7 +681,7 @@ def _comparison_review(session, selector):
     summary = (f"{'仿真/合成示例；' if synthetic else ''}状态 {status}/{result.get('outcome')}；"
                f"保留 {('、'.join(compatible_labels) or '无')}；容限 {tolerance.get('mgL')} mg/L；"
                f"绝对拟合未独立评估。只读快照，不重新计算或保存。")
-    excerpt = '\n'.join(
+    excerpt, truncated = _review_excerpt(
         ['阶段B同批对照复核摘要（服务端只读快照）',
          f"数据身份：{'synthetic 仿真/合成示例，不关联真实企业、排口或责任' if synthetic else '非仿真（仍需现场核实）'}",
          f"状态：{status} / {result.get('outcome')} · 固定观测 n={evidence_src.get('matched')}（剔除 {evidence_src.get('excluded')}）",
@@ -683,7 +696,7 @@ def _comparison_review(session, selector):
         'flags': flags, 'gaps': _list_clip(gaps, 30, 900),
         'next_actions': next_actions[:20], 'safe_summary': _list_clip(safe_summary, 12, 1200),
         'title': _clip(title, 300), 'summary': _clip(summary, 1500),
-        'notice': NOTICE, 'excerpt': _clip(excerpt, 8500),
+        'notice': NOTICE, 'excerpt': excerpt, 'excerpt_truncated': truncated,
         'path': '/simple', 'anchor': 'source-comparison',
     }
 
@@ -1081,7 +1094,7 @@ def _retest_review_payload(session, preview_id=None, task_id=None):
     summary = (f"{'仿真/合成示例；' if synthetic else ''}保留假设 {len(bounded_hypotheses)} 个（{labels_text}）；"
                f"可比预测{'可用' if prediction_available else '不可用'}；复测建议为模型草稿、非监测规范/执法依据；"
                '本地未保存草稿不进入快照。只读，不计算/不保存。')
-    excerpt = '\n'.join(
+    excerpt, truncated = _review_excerpt(
         ['阶段C复测草稿复核摘要（服务端只读快照）',
          f"数据身份：{'synthetic 仿真/合成示例，不关联真实企业、排口或责任' if synthetic else '非仿真（仍需现场核实）'}",
          f"保留假设：{labels_text}；零负荷：{'保留无新增源基线' if baseline_retained else '未保留/未通过本次容限'}",
@@ -1095,7 +1108,7 @@ def _retest_review_payload(session, preview_id=None, task_id=None):
         'flags': flags, 'gaps': _list_clip(gaps, 30, 900),
         'next_actions': next_actions[:20], 'safe_summary': _list_clip(safe_summary, 12, 1200),
         'title': _clip(title, 300), 'summary': _clip(summary, 1500),
-        'notice': NOTICE, 'excerpt': _clip(excerpt, 8500),
+        'notice': NOTICE, 'excerpt': excerpt, 'excerpt_truncated': truncated,
         'path': '/simple', 'anchor': 'source-retest',
     }
 
@@ -1134,6 +1147,7 @@ def _assemble_review(stage, selector, built):
         'summary': built['summary'],
         'notice': built['notice'],
         'excerpt': built['excerpt'],
+        'excerpt_truncated': bool(built.get('excerpt_truncated')),
     }
     return _safe(review)
 
@@ -1159,6 +1173,7 @@ def build_review_context(session, payload):
     public = {
         'title': built['title'], 'summary': built['summary'], 'notice': built['notice'],
         'selection': review['selection'], 'excerpt': built['excerpt'],
+        'excerpt_truncated': bool(built.get('excerpt_truncated')),
         'payload': {'source_review': review},
         'path': built.get('path', '/simple'), 'anchor': built.get('anchor', 'source-review'),
     }

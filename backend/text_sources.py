@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
 MAX_QUOTE = 3000
+# 资料检索片段作为问题上下文可到 4000；只读来源复核卡片摘要有界上限 10000（与前端一致）。
+MAX_RAG_QUOTE = 4000
+MAX_SOURCE_REVIEW_QUOTE = 10000
 HELP = {
     # 与已注册可见区域保持一致；前端渲染回归检查该原文契约。
     'grid_help': Path(__file__).with_name('grid_help.txt').read_text(encoding='utf-8').strip(),

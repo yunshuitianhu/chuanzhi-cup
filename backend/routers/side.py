@@ -48,7 +48,7 @@ def _public_thread(session, thread, current):
         from ..source_review import validate_source_review
         try:
             review = validate_source_review(session, item['quote']['selection'])
-            for key in ('title', 'summary', 'notice', 'excerpt', 'selection'):
+            for key in ('title', 'summary', 'notice', 'excerpt', 'selection', 'excerpt_truncated'):
                 if key in review:
                     item['quote'][key] = review[key]
             item['quote_text_source'] = 'server_revalidated'
@@ -79,6 +79,10 @@ def create(payload: Create, session=Depends(get_exclusive_session)):
         raise HTTPException(409, '本项目已达20个解释线程，请使用已有线程；新一轮调查可新建项目。')
     thread = {'id': uuid4().hex, 'quote': entry['public'], 'messages': [], 'requests': [],
         'updated_at': datetime.now(timezone.utc).isoformat()}
+    try:
+        core.validate_threads([thread])
+    except ValueError as exc:
+        raise HTTPException(422, '侧边引用格式或长度无效，未创建线程：' + str(exc)) from exc
     session.side_threads.append(thread)
     return deepcopy(thread)
 

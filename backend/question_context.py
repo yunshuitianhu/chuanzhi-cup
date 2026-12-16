@@ -18,7 +18,7 @@ from water_quality_mcp.src.water_quality_mcp.analysis import quality_report
 from water_quality_mcp.src.water_quality_mcp.data_quality import observed_mask
 from .map_samples import METRICS, finite
 from .project_codec import _scrubber
-from .text_sources import TextSource, select_text, MAX_QUOTE
+from .text_sources import TextSource, select_text, MAX_QUOTE, MAX_RAG_QUOTE
 from .report_evidence import _digest, record
 
 MAX_CONTEXTS = 20
@@ -371,7 +371,7 @@ def register_retrieval(session, result):
             if not isinstance(part,dict): continue
             ident,text=part.get('证据ID'),part.get('原文')
             if not isinstance(ident,str) or not 1<=len(ident)<=1000 or not isinstance(text,str) or not text.strip(): continue
-            if len(text)>4000:
+            if len(text)>MAX_RAG_QUOTE:
                 # Reject rather than silently expanding or changing citation support.
                 raise HTTPException(503,'本次检索原文片段超出问答支持范围，请缩小检索。')
             snippets[ident]=_safe({'evidence_id':ident,'text':text,'section':str(part.get('章节',''))[:300],
