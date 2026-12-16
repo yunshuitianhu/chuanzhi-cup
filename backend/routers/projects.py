@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..deps import get_session, get_exclusive_session
+from ..deps import get_session, get_exclusive_session, locked_read_route
 from ..session import Session
 from ..projects import repository, apply_snapshot, ProjectConflict, ProjectMissing, _name
 from ..project_codec import MAX_PACKAGE, ProjectError, load_project
@@ -87,6 +87,7 @@ def current_state(session):
 
 
 @router.get('')
+@locked_read_route
 def list_projects(session: Session=Depends(get_session)):
     with storage_errors():
         return current_state(session)

@@ -115,7 +115,7 @@ def compare(title, component, produced, ignore=None):
 
 
 c = TestClient(app)
-H = {"X-Session-Id": c.get("/api/health").headers["X-Session-Id"]}
+H = {"X-Session-Id": c.get("/api/session").headers["X-Session-Id"]}
 
 print("=" * 72)
 print("前端字段名检查")

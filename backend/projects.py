@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import uuid
 
@@ -187,6 +188,7 @@ class ProjectRepository:
         try:
             publish_snapshot(session,info,snapshot,directory,restored)
         except Exception:
+            _cleanup_runtime_directory(directory)
             try:
                 self._set_binding(session.id,previous)
             except Exception as exc:
@@ -285,6 +287,7 @@ def publish_snapshot(session,info,snapshot,directory,restored):
     session._source_retest_previews={}
     session._retest_issued_snapshots={}
     session._last_source_candidates=None
+    session._source_review_validation_cache={}
     session.analysis_revision=max(revision,session.analysis_revision)+1
     session.project_id=info['id']
     session.project_revision=info['revision']
@@ -302,10 +305,24 @@ def publish_snapshot(session,info,snapshot,directory,restored):
         session.invalidate_report()
 
 
+def _cleanup_runtime_directory(directory):
+    try:
+        root=(project_home()/'runtime').resolve()
+        target=Path(directory).resolve()
+        if target!=root and target.is_relative_to(root):
+            shutil.rmtree(target,ignore_errors=True)
+    except Exception:
+        pass
+
+
 def apply_snapshot(session,info,snapshot):
-    # 先物化到独立目录，再替换会话字段，失败时旧内存状态保持完整。
+    # 先物化到独立目录，再替换会话字段，失败时旧内存状态保持完整并清理新目录。
     directory,restored=prepare_snapshot(snapshot)
-    publish_snapshot(session,info,snapshot,directory,restored)
+    try:
+        publish_snapshot(session,info,snapshot,directory,restored)
+    except Exception:
+        _cleanup_runtime_directory(directory)
+        raise
 
 
 @lru_cache(maxsize=8)

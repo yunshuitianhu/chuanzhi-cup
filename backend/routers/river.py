@@ -25,7 +25,7 @@ from typing import Literal
 
 from water_quality_mcp.src.water_quality_mcp.config import resolve_api_key
 
-from ..deps import get_session, get_exclusive_session, exclusive_session
+from ..deps import get_session, get_exclusive_session, exclusive_session, locked_read_route
 from ..session import Session
 from ..cruise_alignment import AlignmentRequest
 from ..scenario_comparison import ComparisonRequest
@@ -69,6 +69,7 @@ def set_playback_reference(payload: PlaybackReferenceRequest, session: Session =
 
 
 @router.get('/alignment/audit')
+@locked_read_route
 def alignment_audit(timezone: str = 'Asia/Shanghai', session: Session = Depends(get_session)):
     if session.df is None or session.df.empty:
         raise HTTPException(400, '请先加载走航数据')
@@ -91,6 +92,7 @@ def get_alignment(limit: int = Query(100, ge=1, le=500), session: Session = Depe
 
 
 @router.get('/alignment/reference')
+@locked_read_route
 def reference_candidate(start: int = Query(0, ge=0), end: int = Query(..., ge=1, le=19999),
                         reverse: bool = False, session: Session = Depends(get_session)):
     if session.df is None or not start < end < len(session.df):
@@ -255,6 +257,7 @@ def inverse(payload: InverseRequest) -> dict:
 
 
 @router.get("/params")
+@locked_read_route
 def detect_params(session: Session = Depends(get_session)) -> dict:
     """基于当前走航数据生成带来源标识的参数建议，不代表现场率定。"""
     if session.df is None or len(session.df) == 0:
@@ -374,6 +377,7 @@ def pollution(payload: PollutionRequest | None = None,
 
 
 @router.get("/profile")
+@locked_read_route
 def profile(time_h: float = 6.0, constituent: str = "ammonia",
             session: Session = Depends(get_session)) -> dict:
     """查询指定时刻的沿程浓度剖面。"""

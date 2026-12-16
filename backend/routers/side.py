@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 import threading
 from queue import Queue, Empty, Full
 from uuid import uuid4
@@ -41,13 +42,59 @@ def status(session=Depends(get_session)):
     return run_status(session)
 
 
+def _validation_cache_key(session, selection, current):
+    try:
+        selection_key = json.dumps(selection, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        selection_key = repr(selection)
+    previews = getattr(session, '_source_retest_previews', None)
+    preview_entries = tuple(sorted(
+        (str(key), id(value.get('result')) if isinstance(value, dict) else None)
+        for key, value in previews.items())) if isinstance(previews, dict) else ()
+    return (
+        selection_key,
+        current.get('project_id'), current.get('analysis_revision'),
+        current.get('results_revision'), current.get('data_version'),
+        id(getattr(session, '_last_source_candidates', None)),
+        id(getattr(session, '_last_source_comparison', None)),
+        preview_entries,
+    )
+
+
+def _revalidated_review(session, selection, current):
+    from ..source_review import validate_source_review
+    # task 快照可能被就地篡改而 selection 摘要不变，任务复核始终重算不走缓存。
+    if isinstance(selection, dict) and selection.get('task_id'):
+        return validate_source_review(session, selection)
+    cache = getattr(session, '_source_review_validation_cache', None)
+    if not isinstance(cache, dict):
+        cache = {}
+        session._source_review_validation_cache = cache
+    key = _validation_cache_key(session, selection, current)
+    cached = cache.get(key)
+    if cached is not None:
+        if cached[0] == 'error':
+            raise HTTPException(cached[1], cached[2])
+        return cached[1]
+    try:
+        review = validate_source_review(session, selection)
+    except HTTPException as exc:
+        if len(cache) > 256:
+            cache.clear()
+        cache[key] = ('error', exc.status_code, str(exc.detail))
+        raise
+    if len(cache) > 256:
+        cache.clear()
+    cache[key] = ('review', review)
+    return review
+
+
 def _public_thread(session, thread, current):
     item = deepcopy(thread)
     item['historical'] = item['quote'].get('scope') != current
     if item['quote'].get('kind') == 'source_review':
-        from ..source_review import validate_source_review
         try:
-            review = validate_source_review(session, item['quote']['selection'])
+            review = _revalidated_review(session, item['quote']['selection'], current)
             # 持久化正文与服务器重算快照不一致即视为被篡改/不可信，不因可重算而当作当前有效引用。
             if any(item['quote'].get(key) != review.get(key)
                    for key in ('title', 'summary', 'notice', 'excerpt')):
@@ -72,8 +119,11 @@ def _public_thread(session, thread, current):
 @router.get('/threads')
 def threads(session=Depends(get_session)):
     current = scope(session)
-    return {'threads': [_public_thread(session, t, current) for t in session.side_threads],
-            'run': run_status(session)}
+    with session.side_lock:
+        snapshot = deepcopy(session.side_threads)
+        run = run_status(session)
+    return {'threads': [_public_thread(session, t, current) for t in snapshot],
+            'run': run}
 
 
 @router.post('/threads')
@@ -82,20 +132,22 @@ def create(payload: Create, session=Depends(get_exclusive_session)):
     if entry['public']['kind'] not in ('text_quote', 'video_frame', 'image_asset', 'source_review'):
         raise HTTPException(422, '侧边问答需要先选择文字、视频帧、图片附件或只读来源复核。')
     # Reopening the same selected passage does not create duplicate threads.
-    found = next((t for t in session.side_threads if t['quote']['scope'] == entry['public']['scope']
-        and t['quote']['selection'] == entry['public']['selection']), None)
-    if found:
+    with session.side_lock:
+        found = next((t for t in session.side_threads if t['quote']['scope'] == entry['public']['scope']
+            and t['quote']['selection'] == entry['public']['selection']), None)
+        if found is None:
+            if len(session.side_threads) >= core.MAX_THREADS:
+                raise HTTPException(409, '本项目已达20个解释线程，请使用已有线程；新一轮调查可新建项目。')
+            thread = {'id': uuid4().hex, 'quote': entry['public'], 'messages': [], 'requests': [],
+                'updated_at': datetime.now(timezone.utc).isoformat()}
+            try:
+                core.validate_threads([thread])
+            except ValueError as exc:
+                raise HTTPException(422, '侧边引用格式或长度无效，未创建线程：' + str(exc)) from exc
+            session.side_threads.append(thread)
+    if found is not None:
         # 复用已有线程也必须经同一核验/脱敏路径，避免篡改正文从 reopen 响应绕过。
         return _public_thread(session, found, scope(session))
-    if len(session.side_threads) >= core.MAX_THREADS:
-        raise HTTPException(409, '本项目已达20个解释线程，请使用已有线程；新一轮调查可新建项目。')
-    thread = {'id': uuid4().hex, 'quote': entry['public'], 'messages': [], 'requests': [],
-        'updated_at': datetime.now(timezone.utc).isoformat()}
-    try:
-        core.validate_threads([thread])
-    except ValueError as exc:
-        raise HTTPException(422, '侧边引用格式或长度无效，未创建线程：' + str(exc)) from exc
-    session.side_threads.append(thread)
     return deepcopy(thread)
 
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import wraps
+import inspect
 
 from fastapi import Request, Depends, HTTPException
 
-from .session import Session, STORE
+from .session import Session, STORE, SessionCapacityError
 
 BUSY_DETAIL = "当前会话正在处理任务，请完成后再重试"
 
@@ -29,7 +31,10 @@ def get_session(request: Request) -> Session:
     if sid is None:
         # 兜底：中间件未生效（例如单独构造 Request 的单元测试）
         sid = request.headers.get("X-Session-Id")
-    return STORE.get(sid)
+    try:
+        return STORE.get(sid)
+    except SessionCapacityError as exc:
+        raise HTTPException(503, str(exc), headers={'Retry-After': '5'}) from exc
 
 
 @contextmanager
@@ -47,3 +52,22 @@ def get_exclusive_session(session: Session = Depends(get_session)):
     """同一会话的分析与数据替换互斥，流式响应结束后释放。"""
     with exclusive_session(session):
         yield session
+
+
+def locked_read_route(func):
+    """为同步只读路由在处理器内持有会话锁，返回前释放；忙时明确 409 busy。"""
+    signature = inspect.signature(func)
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind_partial(*args, **kwargs)
+        session = bound.arguments.get('session')
+        if session is None:
+            session = next((value for value in bound.arguments.values()
+                            if isinstance(value, Session)), None)
+        if session is None:
+            return func(*args, **kwargs)
+        with exclusive_session(session):
+            return func(*args, **kwargs)
+
+    return wrapper

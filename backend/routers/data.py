@@ -15,7 +15,7 @@ from water_quality_mcp.src.water_quality_mcp.analysis import find_black_spots
 from water_quality_mcp.src.water_quality_mcp.detection_support import DETECTION_VERSION
 from water_quality_mcp.src.water_quality_mcp.evidence import EVIDENCE_VERSION
 
-from ..deps import get_session, get_exclusive_session
+from ..deps import get_session, get_exclusive_session, locked_read_route
 from ..session import Session
 from .. import data_service, sample_catalog
 from ..projects import repository
@@ -180,6 +180,7 @@ async def upload_video(file: UploadFile = File(...), interval: int = Query(5, ge
 
 
 @router.get("/status")
+@locked_read_route
 def status(session: Session = Depends(get_session)) -> dict:
     """当前会话的数据与分析状态 —— 前端顶栏/侧栏据此显示。"""
     df = session.df
@@ -222,6 +223,7 @@ def status(session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/preview")
+@locked_read_route
 def preview(limit: int = 50, session: Session = Depends(get_session)) -> dict:
     """数据预览（前 N 行）—— 前端表格展示用，避免一次性传回 1800 行。"""
     df = session.df

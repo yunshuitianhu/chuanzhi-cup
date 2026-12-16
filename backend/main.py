@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 
 from . import PROJECT_ROOT  # noqa: F401  —— 导入即完成 sys.path 与 .env 初始化
 from .routers import agent, analysis, charts, data, rag, river, stations, system, trace, projects, maps, investigations, video, media, vision, source_candidates, source_comparison, source_retest
-from .session import STORE
+from .session import STORE, SessionCapacityError
 from .routers import side, analysis_cards
 
 logging.basicConfig(level=logging.INFO,
@@ -50,9 +50,29 @@ async def validation_error(request: Request, exc: RequestValidationError):
 # ── 会话中间件 ────────────────────────────────────────────────────────────
 # 必须放在 CORSMiddleware **之前**注册：Starlette 中最后注册的中间件在最外层，
 # 而 CORS 需要包在最外面才能保证它的响应头不被后续中间件干扰。
+STATELESS_GET_PATHS = frozenset({'/', '/api/health', '/api/data/samples', '/api/stations/provinces',
+                                 '/api/river/inverse/scenarios'})
+STATELESS_ANY_PATHS = frozenset({'/api/river/inverse'})
+
+
+def _needs_session(request: Request) -> bool:
+    path = request.url.path
+    if request.method == 'OPTIONS':
+        return False
+    if path.startswith('/api/maps/') or path == '/openapi.json':
+        return False
+    if path == '/docs' or path.startswith('/docs/') or path == '/redoc' or path.startswith('/redoc/'):
+        return False
+    if path in STATELESS_ANY_PATHS:
+        return False
+    if request.method in ('GET', 'HEAD') and path in STATELESS_GET_PATHS:
+        return False
+    return True
+
+
 @app.middleware("http")
 async def session_middleware(request: Request, call_next):
-    """为每个请求解析/创建会话，并在响应头回传会话 id。
+    """为需要会话的请求解析/创建会话，并在响应头回传会话 id。
 
     为什么必须回写响应头
     --------------------
@@ -62,12 +82,16 @@ async def session_middleware(request: Request, call_next):
     这是本模块此前真实发生过的缺陷，不是假想。
 
     会话在中间件层解析（而非依赖里），保证**所有**响应（含 SSE、错误响应）
-    都带上这个头，前端只需在一处读取。
+    都带上这个头，前端只需在一处读取。无状态 GET（健康检查/首页/示例目录/
+    省份列表/底图/文档）不创建、不恢复会话；容量满返回明确 503 JSON。
     """
-    # 底图是公共背景，不读取分析数据；图片请求不应不断创建空会话。
-    if request.url.path.startswith("/api/maps/"):
+    if not _needs_session(request):
         return await call_next(request)
-    session = STORE.get(request.headers.get("X-Session-Id"))
+    try:
+        session = STORE.get(request.headers.get("X-Session-Id"))
+    except SessionCapacityError as exc:
+        return JSONResponse(status_code=503, content={'detail': str(exc)},
+                            headers={'Cache-Control': 'no-store', 'Retry-After': '5'})
     request.state.session_id = session.id
     response = await call_next(request)
     response.headers["X-Session-Id"] = session.id

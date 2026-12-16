@@ -48,8 +48,9 @@ print("=" * 72)
 # ---------- 1. 每个响应都必须回传会话 id ----------
 print()
 print("1. 会话标识的回传（这是此前出问题的地方）")
-sid_health = c.get("/api/health").headers.get("X-Session-Id")
-check("/api/health 响应含 X-Session-Id", bool(sid_health),
+r_session = c.get("/api/session")
+sid_health = r_session.headers.get("X-Session-Id")
+check("/api/session 响应含 X-Session-Id", bool(sid_health),
       f"{sid_health[:8]}…" if sid_health else "缺失")
 
 r = c.post("/api/config/target-class", json={"target_water_class": "V"})

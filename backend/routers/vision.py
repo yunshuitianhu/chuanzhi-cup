@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from water_quality_mcp.src.water_quality_mcp.config import resolve_api_key
 
-from ..deps import get_session
+from ..deps import get_session, locked_read_route
 from ..session import Session
 from ..vision import VisionError
 from ..vision_evidence import VisionServiceError, observe, observe_sequence
@@ -52,6 +52,7 @@ class ObserveRequest(BaseModel):
 
 
 @router.post('/observe')
+@locked_read_route
 def observe_image(payload: ObserveRequest, session: Session = Depends(get_session)):
     """显式发送一张图片/视频帧，返回结构化可见观察；不写入报告或排查板。"""
     api_key = resolve_api_key('DEEPSEEK_API_KEY')

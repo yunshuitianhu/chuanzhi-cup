@@ -28,7 +28,7 @@ from water_quality_mcp.src.water_quality_mcp.analysis import (
 from water_quality_mcp.src.water_quality_mcp.data_quality import coordinate_mask, observed_mask
 from ..map_samples import map_samples
 
-from ..deps import get_session
+from ..deps import get_session, locked_read_route
 from ..session import Session
 
 router = APIRouter(prefix="/charts", tags=["charts"])
@@ -80,6 +80,7 @@ def _downsample(n: int) -> np.ndarray:
 
 
 @router.get("/time-series")
+@locked_read_route
 def time_series(session: Session = Depends(get_session)) -> dict:
     """时间序列四面板数据 + 黑点散点。
 
@@ -139,6 +140,7 @@ def time_series(session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/trace-map")
+@locked_read_route
 def trace_map(session: Session = Depends(get_session)) -> dict:
     """溯源地图数据：轨迹、聚类范围、Top5 严重点位、热力点。
 
@@ -242,6 +244,7 @@ def trace_map(session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/cross-validation")
+@locked_read_route
 def cross_validation(session: Session = Depends(get_session)) -> dict:
     """视频-传感器交叉印证数据（相关系数矩阵 + 一致性）。"""
     cv = session.cross_validation

@@ -21,7 +21,7 @@ from water_quality_mcp.src.water_quality_mcp.analysis import (
 )
 from water_quality_mcp.src.water_quality_mcp.data_quality import coordinate_text
 
-from ..deps import get_session, get_exclusive_session
+from ..deps import get_session, get_exclusive_session, locked_read_route
 from ..session import Session
 from water_quality_mcp.src.water_quality_mcp.evidence import EVIDENCE_VERSION
 from water_quality_mcp.src.water_quality_mcp.quality_control import QualityConfig
@@ -82,6 +82,7 @@ def update_quality_config(payload: QualityConfigRequest,
 
 
 @router.get('/results')
+@locked_read_route
 def saved_results(session: Session = Depends(get_session)) -> dict:
     """读取已经保存的分析结果；不重跑检测、视频解码、模型或外部查询。"""
     warnings = []
@@ -115,6 +116,7 @@ def saved_results(session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/summary")
+@locked_read_route
 def summary(session: Session = Depends(get_session)) -> dict:
     """数据统计摘要 —— 对应 app.py 的 tool_data_summary。"""
     if session.df is None or len(session.df) == 0:
@@ -123,6 +125,7 @@ def summary(session: Session = Depends(get_session)) -> dict:
 
 
 @router.get('/quality')
+@locked_read_route
 def data_quality(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
                  category: Literal['review', 'all', 'missing', 'invalid', 'unevaluated'] = 'review',
                  session: Session = Depends(get_session)) -> dict:
@@ -211,6 +214,7 @@ def comprehensive(session: Session = Depends(get_exclusive_session)) -> dict:
 
 
 @router.get("/captions")
+@locked_read_route
 def captions(session: Session = Depends(get_session)) -> dict:
     """图表说明文字（数据驱动生成）—— 前端在每张图下方展示。"""
     return {"captions": session.captions}

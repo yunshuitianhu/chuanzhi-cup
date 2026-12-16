@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from ..agent.loop import run_agent
 from ..agent.progress import AgentRun
-from ..deps import get_session, get_exclusive_session, exclusive_session
+from ..deps import get_session, get_exclusive_session, exclusive_session, locked_read_route
 from ..session import Session
 from ..text_sources import public_message
 from ..question_context import ContextRequest, create_context, public_context, resolve_context
@@ -181,6 +181,7 @@ def stop(run_id: str, session: Session=Depends(get_session)):
 
 
 @router.get('/history')
+@locked_read_route
 def history(session: Session = Depends(get_session)) -> dict:
     # 历史列表仅带入口信息；工具快照展开时按当前会话读取。
     messages = [{**public_message(m, i), **({'evidence': {'id': m['evidence']['id']}}

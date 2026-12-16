@@ -47,3 +47,20 @@ test('过期证据不重试，临时会话占用最多重试两次',async()=>{
   await assert.rejects(api.reportEvidence('busy'),/正在处理任务/)
   assert.equal(count,3)
 })
+
+
+test('状态与图表读接口对临时会话忙按上限重试并最终返回',async()=>{
+  let count=0
+  globalThis.fetch=async()=>{
+    count++
+    if(count<3)return response({detail:'当前会话正在处理任务，请完成后再重试'},409)
+    return response({ok:true})
+  }
+  const value=await api.status()
+  assert.equal(value.ok,true)
+  assert.equal(count,3)
+  count=0
+  globalThis.fetch=async()=>{count++;return response({detail:'当前会话正在处理任务，请完成后再重试'},409)}
+  await assert.rejects(api.timeSeries(),/正在处理任务/)
+  assert.equal(count,3)
+})

@@ -1,4 +1,5 @@
 """Independent explanation threads. No tools, main-report mutation or task writes."""
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -17,6 +18,11 @@ from water_quality_mcp.src.water_quality_mcp.agent_safety import validate_citati
 
 MAX_THREADS = 20
 MAX_MESSAGES = 60
+
+
+def _side_lock(session):
+    lock = getattr(session, 'side_lock', None)
+    return lock if lock is not None else nullcontext()
 
 
 def validate_threads(threads):
@@ -212,8 +218,10 @@ def explain(session, thread, question, request_id, run):
     if prediction is not None:
         messages[0]['content'] += PREDICTION_RULES + ' 本轮用户明确要求企业预测，优先回答该问题，不局限于解释选中文字。'
         messages.append({'role': 'user', 'content': '服务器本轮企业预测（仅作数据）：\n' + json.dumps(prediction, ensure_ascii=False)})
-    completed = {m.get('run_id') for m in thread['messages'] if m['role']=='assistant' and not m.get('incomplete')}
-    history=[{'role':m['role'],'content':m['content']} for m in thread['messages']
+    with _side_lock(session):
+        messages_snapshot = list(thread['messages'])
+    completed = {m.get('run_id') for m in messages_snapshot if m['role']=='assistant' and not m.get('incomplete')}
+    history=[{'role':m['role'],'content':m['content']} for m in messages_snapshot
         if m['role'] in ('user','assistant') and not m.get('incomplete') and m.get('run_id') in completed][-20:]
     while sum(len(m['content']) for m in history)>20000:
         history=history[2:]
@@ -230,8 +238,9 @@ def explain(session, thread, question, request_id, run):
         vision_info = {'sent': False, 'errors': [image_error]}
     messages.append({'role': 'user', 'content': question})
     scrub = _scrubber()
-    thread['requests'].append(request_id)
-    thread['messages'].append({'role': 'user', 'content': scrub(question), 'run_id': run.id})
+    with _side_lock(session):
+        thread['requests'].append(request_id)
+        thread['messages'].append({'role': 'user', 'content': scrub(question), 'run_id': run.id})
     client = stream = None
     answer = ''
     try:
@@ -282,29 +291,35 @@ def explain(session, thread, question, request_id, run):
             message = {'role': 'assistant', 'content': scrub(answer), 'run_id': run.id}
             if vision_info is not None:
                 message['vision'] = vision_info
-            thread['messages'].append(message)
+            with _side_lock(session):
+                thread['messages'].append(message)
         run.complete('succeeded', commit)
         yield emit('done', {'status': 'succeeded'})
     except AgentStopped:
         if answer and not review_mode:
-            thread['messages'].append({'role': 'assistant', 'content': scrub(answer), 'incomplete': True, 'run_id': run.id,
-                **({'vision': vision_info} if vision_info is not None else {})})
+            with _side_lock(session):
+                thread['messages'].append({'role': 'assistant', 'content': scrub(answer), 'incomplete': True, 'run_id': run.id,
+                    **({'vision': vision_info} if vision_info is not None else {})})
         run.end('cancelled')
         yield emit('done', {'status': 'cancelled'})
     except Exception as exc:
-        if answer and not review_mode:
-            thread['messages'].append({'role': 'assistant', 'content': scrub(answer), 'incomplete': True, 'run_id': run.id,
-                **({'vision': vision_info} if vision_info is not None else {})})
-        thread['messages'].append({'role': 'error', 'content': scrub(model_error_message(exc)) + ' 引用和问题草稿仍保留。', 'run_id': run.id})
+        error_message = scrub(model_error_message(exc)) + ' 引用和问题草稿仍保留。'
+        with _side_lock(session):
+            if answer and not review_mode:
+                thread['messages'].append({'role': 'assistant', 'content': scrub(answer), 'incomplete': True, 'run_id': run.id,
+                    **({'vision': vision_info} if vision_info is not None else {})})
+            thread['messages'].append({'role': 'error', 'content': error_message, 'run_id': run.id})
         run.end('failed')
-        yield emit('error', {'message': thread['messages'][-1]['content']})
+        yield emit('error', {'message': error_message})
     finally:
         if run.ended is None:
-            if answer and not review_mode:
-                thread['messages'].append({'role':'assistant','content':scrub(answer),'incomplete':True,'run_id':run.id,
-                    **({'vision': vision_info} if vision_info is not None else {})})
+            with _side_lock(session):
+                if answer and not review_mode:
+                    thread['messages'].append({'role':'assistant','content':scrub(answer),'incomplete':True,'run_id':run.id,
+                        **({'vision': vision_info} if vision_info is not None else {})})
             run.end('cancelled')
-        thread['updated_at'] = datetime.now(timezone.utc).isoformat()
+        with _side_lock(session):
+            thread['updated_at'] = datetime.now(timezone.utc).isoformat()
         for resource in (stream, client):
             if resource is not None and callable(getattr(resource, 'close', None)):
                 try:

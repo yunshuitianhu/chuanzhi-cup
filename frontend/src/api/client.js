@@ -177,11 +177,11 @@ async function consistentRead(path, options={}) {
 
 export const api = {
   /** @param {Record<string,string>} [params] */
-  dataQuality: (params = {}) => request('/analysis/quality?' + new URLSearchParams(params)),
+  dataQuality: (params = {}) => consistentRead('/analysis/quality?' + new URLSearchParams(params)),
   /** @param {import('../types/contracts').QualityConfig} body */
   updateQualityConfig: (body) => request('/analysis/quality-config', { method:'POST', body }),
   /** @returns {Promise<import('../types/contracts').ProjectState>} */
-  projects: () => request('/projects'),
+  projects: () => consistentRead('/projects'),
   /** @param {import('../types/contracts').CreateProjectRequest} payload @returns {Promise<import('../types/contracts').ProjectState>} */
   createProject: (payload) => request('/projects', { method:'POST', body:payload }),
   /** @param {import('../types/contracts').SaveProjectRequest} payload @returns {Promise<import('../types/contracts').ProjectState>} */
@@ -210,7 +210,7 @@ export const api = {
   /** @param {string} id @returns {Promise<import('../types/contracts').SideRun>} */
   stopSideRun: id => request('/side/runs/'+encodeURIComponent(id)+'/stop',{method:'POST'}),
   /** @returns {Promise<import('../types/contracts').ChatHistory>} */
-  chatHistory: () => request('/agent/history'),
+  chatHistory: () => consistentRead('/agent/history'),
   /** @param {import('../types/contracts').QuestionContextRequest} body @returns {Promise<import('../types/contracts').QuestionContext>} */
   createQuestionContext: (body) => request('/agent/context',{method:'POST',body}),
   /** @param {string} id @returns {Promise<import('../types/contracts').QuestionContext>} */
@@ -241,9 +241,9 @@ export const api = {
   setTargetClass: (val) => request('/config/target-class', { method: 'POST', body: { target_water_class: val } }),
 
   /** @returns {Promise<import('../types/contracts').DataStatus>} */
-  status: () => request('/data/status'),
+  status: () => consistentRead('/data/status'),
   /** @param {number} [limit] @returns {Promise<import('../types/contracts').Preview>} */
-  preview: (limit = 50) => request(`/data/preview?limit=${limit}`),
+  preview: (limit = 50) => consistentRead(`/data/preview?limit=${limit}`),
   /** @param {File} file @returns {Promise<import('../types/contracts').MediaAsset>} */
   uploadMedia: (file) => {
     const fd = new FormData()
@@ -271,9 +271,9 @@ export const api = {
     return request(`/data/video?interval=${interval}`, { method: 'POST', body: fd, isForm: true })
   },
 
-  summary: () => request('/analysis/summary'),
+  summary: () => consistentRead('/analysis/summary'),
   /** @returns {Promise<import('../types/contracts').AnalysisResults>} */
-  analysisResults: () => request('/analysis/results'),
+  analysisResults: () => consistentRead('/analysis/results'),
   /** @returns {Promise<import('../types/contracts').BlackSpots>} */
   blackSpots: () => request('/analysis/black-spots', { method: 'POST' }),
   /** @param {import('../types/contracts').CrossValidationRequest} [payload] */
@@ -291,11 +291,11 @@ export const api = {
   comprehensive: () => request('/analysis/comprehensive'),
 
   /** @param {AbortSignal} [signal] */
-  timeSeries: (signal) => request('/charts/time-series',{signal}),
-  traceMap: () => request('/charts/trace-map'),
+  timeSeries: (signal) => consistentRead('/charts/time-series',{signal}),
+  traceMap: () => consistentRead('/charts/trace-map'),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
   amapStaticMap: (params, signal) => requestBlob(`/maps/amap-static?${new URLSearchParams(params)}`, { binary:true, signal }),
-  crossValidationChart: () => request('/charts/cross-validation'),
+  crossValidationChart: () => consistentRead('/charts/cross-validation'),
 
   // ---- 国控站点 ----
   provinces: () => request('/stations/provinces'),
@@ -331,11 +331,11 @@ export const api = {
 
   // ---- 河道模型 ----
   /** @param {string} timezone @param {AbortSignal} [signal] */
-  cruiseAudit: (timezone, signal) => request(`/river/alignment/audit?timezone=${encodeURIComponent(timezone)}`, {signal}),
+  cruiseAudit: (timezone, signal) => consistentRead(`/river/alignment/audit?timezone=${encodeURIComponent(timezone)}`, {signal}),
   /** @param {AbortSignal} [signal] */
   cruiseAlignment: (signal) => consistentRead('/river/alignment', {signal, coordinate:true}),
   /** @param {Record<string,string>} params @param {AbortSignal} [signal] */
-  cruiseReference: (params, signal) => request('/river/alignment/reference?'+new URLSearchParams(params), {signal}),
+  cruiseReference: (params, signal) => consistentRead('/river/alignment/reference?'+new URLSearchParams(params), {signal}),
   /** @param {JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
   setCruiseAlignment: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/river/alignment', {method:'POST',body,signal}), signal, onWaiting),
@@ -344,7 +344,7 @@ export const api = {
   /** @param {import('../types/contracts').JsonObject} body @param {AbortSignal} [signal] @param {() => void} [onWaiting] */
   compareScenarios: (body, signal, onWaiting) => coordinatedWrite(
     () => request('/river/alignment/compare', {method:'POST',body,signal}), signal, onWaiting),
-  riverParams: () => request('/river/params'),
+  riverParams: () => consistentRead('/river/params'),
   /** @returns {Promise<Blob>} */
   riverDocument: () => requestBlob('/river/export/document', {}),
   /** @param {import('../types/contracts').RiverInitRequest} [payload] */
@@ -358,7 +358,7 @@ export const api = {
   /** @param {{scenario_id:string, downstream_chainages_m?:number[]}} body @param {AbortSignal} [signal] */
   riverInverse: (body, signal) => request('/river/inverse', { method: 'POST', body, signal }),
   /** @param {number} timeH @param {'ammonia'|'cbod'|'do'} constituent */
-  riverProfile: (timeH, constituent) => request(`/river/profile?time_h=${timeH}&constituent=${constituent}`),
+  riverProfile: (timeH, constituent) => consistentRead(`/river/profile?time_h=${timeH}&constituent=${constituent}`),
   /** @param {'ammonia'|'cbod'|'do'} [constituent] @param {AbortSignal} [signal] */
   riverPlayback: (constituent = 'ammonia', signal) => consistentRead(`/river/playback?constituent=${encodeURIComponent(constituent)}`, {signal, coordinate:true}),
   /** @param {AbortSignal} [signal] */
