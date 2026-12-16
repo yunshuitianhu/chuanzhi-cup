@@ -228,17 +228,27 @@ class LoopCompletionComponentTests(unittest.TestCase):
 
     def test_plain_answer_unverified_text_never_streamed_or_stored(self):
         # 普通 AI 问答：未知引用/浓度不符/失败/取消时都不发出任何 delta 或未验正文，历史不写入。
-        for text, marker in [('结论[证据ID:伪造.md_9]', '结论'),
-                             ('2018年DO为99 mg/L[证据ID:Q07_受控.md_0]', '99'),
-                             ('先读一下资料再答[证据ID:伪造.md_7]', '先读一下资料')]:
+        import random, string
+        # 标记含非十六进制字符，避免随机 run_id 中的十六进制串巧合命中。
+        uniq = ''.join(random.choice('ghjkpqrstvwxyzXYZ') for _ in range(8))
+        cases = [(f'结论{uniq}[证据ID:伪造.md_9]', f'结论{uniq}'),
+                 (f'2018年DO为99 mg/L[证据ID:Q07_受控.md_0]', 'DO为99'),
+                 (f'2018年DO为99 mg/L[证据ID:Q07_受控.md_0]', '99 mg/L'),
+                 (f'先读一下资料再答{uniq}[证据ID:伪造.md_7]', f'先读一下资料再答{uniq}')]
+        for text, marker in cases:
             self.setUp()
             frames = self.run_sequence([[chunk(name='search_treatment_cases')], [chunk(text=text)]])
             self.assertIn('event: error', frames[-1])
             self.assertFalse(any(f.startswith('event: delta\n') for f in frames), frames)
-            # 消息/进度事件可含说明；任何 delta 正文都不能出现未验片段，错误也不回显正文
-            self.assertFalse(any(f.startswith('event: delta\n') for f in frames))
-            self.assertFalse(any(marker in f for f in frames if f.startswith('event: error\n')), marker)
-            self.assertFalse(any(marker in json.dumps(m, ensure_ascii=False) for m in self.session.messages))
+            # 只对 error 帧的 data.message 断言（整帧 JSON 含随机 run_id，可能巧合出现数字），且标记避开十六进制。
+            error_messages = []
+            for f in frames:
+                if f.startswith('event: error\n'):
+                    payload = json.loads(f.split('data: ', 1)[1].strip())
+                    error_messages.append(payload.get('message', ''))
+            self.assertTrue(error_messages)
+            self.assertFalse(any(marker in msg for msg in error_messages), (marker, error_messages))
+            self.assertFalse(any(marker in json.dumps(m, ensure_ascii=False) for m in self.session.messages), marker)
             self.assertFalse(any(m.get('role') == 'assistant' for m in self.session.messages))
             self.assertEqual(self.session.full_messages, [])
 
