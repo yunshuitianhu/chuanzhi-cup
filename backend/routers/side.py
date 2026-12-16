@@ -48,6 +48,10 @@ def _public_thread(session, thread, current):
         from ..source_review import validate_source_review
         try:
             review = validate_source_review(session, item['quote']['selection'])
+            # 持久化正文与服务器重算快照不一致即视为被篡改/不可信，不因可重算而当作当前有效引用。
+            if any(item['quote'].get(key) != review.get(key)
+                   for key in ('title', 'summary', 'notice', 'excerpt')):
+                raise HTTPException(409, '来源复核卡片持久化正文与当前服务器快照不一致或已被篡改。')
             for key in ('title', 'summary', 'notice', 'excerpt', 'selection', 'excerpt_truncated'):
                 if key in review:
                     item['quote'][key] = review[key]
@@ -55,6 +59,13 @@ def _public_thread(session, thread, current):
         except HTTPException:
             item['quote_unverified'] = True
             item['quote_text_source'] = 'unverified_historical'
+            quote = item.get('quote')
+            if isinstance(quote, dict):
+                # 未核验/可能被篡改的正文不作为当前证据返回；保留选择/范围仅供界面标识，前端仍隐藏正文并禁用发送。
+                quote['title'] = '未核验历史引用'
+                quote['summary'] = '未核验历史引用，不能作为当前证据。'
+                quote['notice'] = '该历史来源引用未通过服务器核验或已发生变化；原卡片正文已隐藏，请从当前来源重新带入 AI 复核。'
+                quote['excerpt'] = ''
     return item
 
 

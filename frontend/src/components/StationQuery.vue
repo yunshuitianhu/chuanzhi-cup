@@ -18,6 +18,10 @@ const keyword = ref('')
 const live = ref(true)
 const loading = ref(false)
 const data = ref(null)
+const syntheticLimited = computed(() => {
+  const d = data.value
+  return !!d && (d['仿真跳过外查'] === true || d['数据身份']?.kind === 'synthetic' || !!d['仿真使用限制'])
+})
 const error = ref('')
 const busy = computed(() => loading.value || store.loading || store.chatRunning || store.switchingProject || store.connecting || !store.ready)
 let requestVersion = 0, disposed = false
@@ -56,7 +60,10 @@ async function run() {
     if (disposed || version !== requestVersion) return
     data.value = result
     error.value = warning
-    toastOk(`查询完成：${result['站点数量']} 个站点`)
+    if (result['仿真跳过外查'] || result['数据身份']?.kind === 'synthetic')
+      toastOk('当前为仿真/合成数据：已跳过真实国控站点外查')
+    else
+      toastOk(`查询完成：${result['站点数量']} 个站点`)
   } catch (e) {
     if (!disposed && version === requestVersion) {
       error.value = `查询失败：${e.message}`
@@ -109,6 +116,13 @@ function classColor(c) {
     <p v-if="error" class="note" role="alert">{{ error }}</p>
 
     <template v-if="data">
+      <section v-if="syntheticLimited" class="synthetic-limit" role="status" aria-label="仿真数据限制">
+        <h3>仿真 / 合成数据限制</h3>
+        <p>{{ data['仿真使用限制'] || '当前为仿真/合成示例数据：不查询真实国控站点或外部服务，不返回真实站名或坐标。' }}</p>
+        <p v-if="data['查询用途']">{{ data['查询用途'] }}</p>
+        <p>未执行真实国控站点或外部网络查询，不更新站点结果、工具证据或分析结果版本。</p>
+      </section>
+      <template v-else>
       <div class="meta" role="status" aria-live="polite">
         <span class="chip">{{ data['站点数量'] }} 个站点</span>
         <span class="chip">{{ data['数据来源'] }}</span>
@@ -137,6 +151,7 @@ function classColor(c) {
         </table>
       </div>
       <p v-else class="note">未找到匹配站点。</p>
+      </template>
     </template>
   </div>
 </template>
@@ -163,6 +178,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   border: 1px solid var(--c-border); padding: 3px 10px; border-radius: 20px;
 }
 .note { font-size: var(--font-label); color: var(--c-sub); margin: 4px 0; }
+.synthetic-limit { margin:12px 0; padding:14px 16px; border:1px solid #c99f54; border-radius:8px; background:var(--c-surface-2); color:var(--c-ink); }
+.synthetic-limit h3 { margin:0 0 6px; color:#e8c98a; }
+.synthetic-limit p { margin:4px 0; font-size:var(--font-label); color:var(--c-sub); line-height:1.7; }
 
 .table-wrap { max-height: 380px; overflow: auto; border: 1px solid var(--c-border); border-radius: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: var(--font-label); }

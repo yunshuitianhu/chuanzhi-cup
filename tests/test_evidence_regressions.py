@@ -252,18 +252,42 @@ class HttpEvidenceTests(unittest.TestCase):
         results = self.client.get('/api/analysis/results', headers=self.headers).json()
         self.assertEqual(len(results['warnings']), 2)
 
-    def test_manual_background_queries_remain_available_in_synthetic_projects(self):
+    def test_synthetic_projects_skip_real_background_queries_without_state_change(self):
         s = STORE.get(self.sid); s.df = observations(); s.data_filename = '仿真.xlsx'
-        with patch('backend.routers.trace.multi_source_trace', return_value='{"综合污染源列表":[]}') as query:
+        s.analysis_done = True; s.analysis_status = 'succeeded'; s.comprehensive_summary = '保留摘要'
+        s.national_station_result = {'marker': 'previous'}; s.tool_evidence = {'marker': 'previous'}
+        revision = s.results_revision
+        csv = '名称,类型,纬度,经度,主要污染物,数据来源\n某某化工有限公司,企业,30.001,120.001,氨氮,排污许可证\n'
+        with patch('backend.routers.trace.multi_source_trace', side_effect=AssertionError('external forbidden')) as query:
             response = self.client.post('/api/trace/multi-source', headers=self.headers,
-                json={'lat': 30., 'lon': 120.})
-        self.assertEqual(response.status_code, 200)
-        query.assert_called_once()
-        self.assertIn('不能与设定污染关联', response.json()['仿真使用限制'])
-        with patch('backend.routers.stations.get_national_station_data', return_value='{"站点列表":[]}') as query:
-            response = self.client.get('/api/stations?province=浙江省', headers=self.headers)
-        self.assertEqual(response.status_code, 200)
-        query.assert_called_once()
+                json={'lat': 30., 'lon': 120., 'candidates_csv': csv})
+        self.assertEqual(response.status_code, 200, response.text)
+        query.assert_not_called()
+        body = response.json()
+        self.assertTrue(body['仿真跳过外查'])
+        self.assertEqual(body['数据身份']['kind'], 'synthetic')
+        self.assertEqual(body['综合污染源列表'], [])
+        self.assertEqual(body['各数据源贡献'], {})
+        self.assertEqual(body['补充候选数'], 0)
+        self.assertIn('不查询真实企业', body['仿真使用限制'])
+        self.assertNotIn('某某化工有限公司', response.text)
+        self.assertNotIn('120.001', response.text)
+        self.assertEqual(s.results_revision, revision)
+        self.assertEqual(s.tool_evidence, {'marker': 'previous'})
+        self.assertTrue(s.analysis_done); self.assertEqual(s.comprehensive_summary, '保留摘要')
+        with patch('backend.routers.stations.get_national_station_data', side_effect=AssertionError('external forbidden')) as query:
+            response = self.client.get('/api/stations?province=浙江省&live=true', headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        query.assert_not_called()
+        body = response.json()
+        self.assertTrue(body['仿真跳过外查'])
+        self.assertEqual(body['站点列表'], [])
+        self.assertEqual(body['返回条数'], 0)
+        self.assertEqual(body['数据身份']['kind'], 'synthetic')
+        self.assertIn('不查询真实国控站点', body['仿真使用限制'])
+        self.assertEqual(s.national_station_result, {'marker': 'previous'})
+        self.assertEqual(s.tool_evidence, {'marker': 'previous'})
+        self.assertEqual(s.results_revision, revision)
 
 
 if __name__ == '__main__':

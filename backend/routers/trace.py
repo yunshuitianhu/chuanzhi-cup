@@ -96,6 +96,25 @@ def multi_source(payload: TraceRequest | None = None,
         if c is None:
             raise HTTPException(400, "没有有效搜索坐标；请加载含经纬度的数据，或同时手动填写纬度和经度")
         lat, lon = c
+    if session.data_identity.get('kind') == 'synthetic':
+        note = ('当前为仿真/合成示例数据：不查询真实企业、排口、许可证、国控站点、高德或其他外部服务，'
+                '不混入补充候选CSV，不生成企业预测，不更新预测证据、报告状态或结果版本。')
+        return {
+            '状态': 'synthetic_skipped',
+            '仿真跳过外查': True,
+            '数据身份': session.data_identity,
+            '仿真使用限制': note,
+            '提示': '当前为仿真/合成数据：已跳过真实企业/排口/站点查询；请使用当前仿真项目的候选、同批对照与复测草稿。',
+            '搜索中心': [lat, lon],
+            '搜索中心来源': origin if origin == '手动输入坐标' else origin + '（仅本地定位，不执行外部查询）',
+            '搜索半径_m': payload.radius_m,
+            '综合污染源列表': [],
+            '各数据源贡献': {},
+            '数据源说明': {},
+            '补充候选数': 0,
+            '查询用途': '仿真数据仅作受控演示：不执行真实外查、不混入补充候选、不改变分析证据或结果版本。',
+            '坐标系说明': '当前为仿真/合成示例数据：未执行外部地图查询或坐标转换。',
+        }
 
     # 本次查询半径不隐式改写会话分析配置。
     cfg = replace(session.analysis_config, search_radius_m=payload.radius_m)

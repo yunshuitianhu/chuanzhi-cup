@@ -49,6 +49,25 @@ def query(
     """
     if (lat is None) != (lon is None):
         raise HTTPException(422, "坐标查询须同时提供纬度和经度")
+    if session.data_identity.get('kind') == 'synthetic':
+        from datetime import datetime, timezone
+        return {
+            '站点列表': [],
+            '返回条数': 0,
+            '站点数量': 0,
+            '数据来源': '仿真/合成示例（未查询真实国控站点）',
+            '数据时效': None,
+            '数据身份': session.data_identity,
+            '仿真跳过外查': True,
+            '仿真使用限制': ('当前为仿真/合成示例数据：不查询真实国控站点、不调用外部网络，'
+                             '不返回真实站名或坐标，不更新站点结果、工具证据或分析结果版本。'),
+            '提示': '当前为仿真/合成数据：已跳过真实国控站点查询；仅使用当前仿真项目数据。',
+            '权威性': '仿真示例，不代表真实站点、现场水质或污染事实。',
+            '含实时监测值': False,
+            '查询条件': {'省份': province, '关键词': keyword, '实时请求': live,
+                         '纬度': lat, '经度': lon, '半径_km': radius_km},
+            '本次查询时间': datetime.now(timezone.utc).isoformat(),
+        }
     raw = get_national_station_data(
         province=province, keyword=keyword,
         lat=lat, lon=lon, radius_km=radius_km, live=live,

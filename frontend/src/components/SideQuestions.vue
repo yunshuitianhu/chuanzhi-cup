@@ -12,6 +12,8 @@ const store=useSessionStore(),router=useRouter(),route=useRoute(),panel=ref(null
 const q=computed(()=>store.textQuestions)
 const canAttachSide=computed(()=>store.ready&&!store.loading&&!store.chatRunning&&!store.switchingProject&&!sending.value)
 const active=computed(()=>q.value.threads.find(t=>t.id===q.value.active))
+const activeUnverified=computed(()=>active.value?.quote_unverified===true)
+const activeContext=computed(()=>active.value?{...active.value.quote,quote_unverified:activeUnverified.value}:null)
 const draftKey=computed(()=>q.value.active||(q.value.pendingSide?quoteKey(q.value.pendingSide):'new'))
 const draft=computed({get:()=>q.value.drafts[draftKey.value]||'',set:value=>{q.value.drafts[draftKey.value]=value}})
 const modal=ref(false),partial=ref(''),partialThreadId=ref(''),sending=ref(false),failedQuestion=ref(null),visionNote=ref('')
@@ -92,6 +94,8 @@ async function stop(){try{await api.stopSideRun(q.value.run.run_id);await store.
 async function send(){
   const text=draft.value.trim()
   if(!text||sending.value||store.loading||store.chatRunning||!store.ready)return
+  if(activeUnverified.value){q.value.error='未核验历史引用，不能作为当前证据；请从当前来源重新带入 AI 复核。';return}
+  if(active.value?.historical){q.value.error='该引用属于历史版本，仅供阅读；请重新选择当前来源后提问。';return}
   const workspace=store.workspaceRevision,project=store.projectState.current?.id
   const current=()=>workspace===store.workspaceRevision&&project===store.projectState.current?.id&&!store.switchingProject
   const originKey=draftKey.value
@@ -154,10 +158,11 @@ function composerKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCo
       <header><div><h2>围绕证据、文字或图片提问</h2><p>独立解释线程 · 不改写主报告</p></div><button type="button" @click="close">收起</button></header>
       <label class="threads">历史解释线程<select v-model="q.active" :disabled="sending"><option value="">当前新引用</option><option v-for="t in q.threads" :key="t.id" :value="t.id">{{t.quote.title}} · {{t.messages.length}}条{{t.historical?' · 历史版本':''}}</option></select></label>
       <div ref="scroller" class="side-history" tabindex="0" aria-label="侧边解释消息">
-        <QuestionContextCard v-if="active" :context="active.quote" />
+        <QuestionContextCard v-if="active" :context="activeContext" />
         <TextQuoteCard v-else-if="q.pendingSide" :quote="q.pendingSide" removable @remove="q.pendingSide=null" />
         <p v-else class="tip">从报告、资料原文或页面说明选择文字，或点击“引用此段”；也可以直接粘贴一张截图。</p>
-        <p v-if="active?.historical" class="tip">该引用属于历史版本，仅供阅读；重新选择当前来源后才能继续提问。</p>
+        <p v-if="activeUnverified" class="tip failure" role="alert">未核验历史引用，不能作为当前证据；正文已隐藏，发送已禁用。请从当前来源重新带入 AI 复核。</p>
+        <p v-else-if="active?.historical" class="tip">该引用属于历史版本，仅供阅读；重新选择当前来源后才能继续提问。</p>
         <article v-for="(m,i) in active?.messages||[]" :key="active.id+':'+i" :class="['side-message',m.role]">
           <strong>{{m.role==='user'?'我':m.role==='assistant'?'解释助手':'未完成提示'}}</strong><span v-if="m.incomplete"> · 未完整完成</span><span v-if="m.vision"> · {{m.vision.sent?'已发送图片':'图片未读取'}}</span>
           <SafeMarkdown v-if="m.role==='assistant'" :content="m.content" /><p v-else>{{m.content}}</p>
@@ -179,7 +184,7 @@ function composerKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCo
             <button v-else-if="failedSideFile" type="button" class="side-attach" @click="retrySideAttachment">重试读取图片</button>
             <span>Enter发送 · Shift+Enter换行</span>
           </div>
-          <button type="submit" :disabled="!draft.trim()||sending||store.chatRunning||store.loading||(!active&&!q.pendingSide)||active?.historical">{{sending?'解释中…':active?.quote?.kind==='source_review'?'确认发送给 AI 复核':'发送问题'}}</button>
+          <button type="submit" :disabled="!draft.trim()||sending||store.chatRunning||store.loading||(!active&&!q.pendingSide)||active?.historical||activeUnverified||(active&&!activeContext)">{{sending?'解释中…':active?.quote?.kind==='source_review'?'确认发送给 AI 复核':'发送问题'}}</button>
         </div>
       </form>
     </aside>

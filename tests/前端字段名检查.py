@@ -185,19 +185,22 @@ else:
     r = c.post("/api/trace/multi-source", headers=H, json={})
 trace_payloads = [r.json()] if r.status_code == 200 else []
 if args.offline:
-    # HTTP/融合内核真实运行，外部适配器受控返回空/候选；不跳过成功分支的字段检查。
-    if r.status_code != 200 or '状态' not in r.json():
-        raise RuntimeError('离线多源降级响应不符合预期')
+    # 合成样本必须跳过真实外查并返回明确限制；非合成新会话再检查受控成功分支字段。
+    if r.status_code != 200 or not r.json().get('仿真跳过外查') or r.json().get('综合污染源列表'):
+        raise RuntimeError('离线合成样本未按预期跳过真实外查')
+    controlled_sid = c.get('/api/session').headers['X-Session-Id']
+    controlled_headers = {'X-Session-Id': controlled_sid}
     with patch('backend.routers.trace.resolve_api_key', return_value='ci-fixture-not-a-credential'), \
          patch('water_quality_mcp.src.water_quality_mcp.geo_tools.search_nearby_pollution_sources',
                return_value=[{'name':'CI仿真POI（非真实企业）','address':'仿真位置','distance':10}]), \
          patch('water_quality_mcp.src.water_quality_mcp.pollution_permit.search_pollution_permits',
                return_value=[{'企业名称':'CI仿真许可（非真实企业）','数据源':'排污许可证','地址':'仿真位置','距离':20}]):
-        controlled = c.post('/api/trace/multi-source', headers=H, json={})
+        controlled = c.post('/api/trace/multi-source', headers=controlled_headers,
+                            json={'lat': 30., 'lon': 120., 'radius_m': 500})
     if controlled.status_code != 200 or len(controlled.json().get('综合污染源列表', [])) != 2:
         raise RuntimeError('受控多源成功分支未运行')
     trace_payloads.append(controlled.json())
-    print('[受控适配器] 多源成功+降级字段；不代表真实外部数据命中')
+    print('[受控适配器] 合成跳过+非合成受控成功字段；不代表真实外部数据命中')
 scenarios.append((
     "5. /api/trace/multi-source -> MultiSourceTrace.vue",
     "frontend/src/components/MultiSourceTrace.vue",

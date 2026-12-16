@@ -20,6 +20,10 @@ const candidatesText = ref('')
 const candidateError = ref('')
 const loading = ref(false)
 const data = ref(null)
+const syntheticLimited = computed(() => {
+  const d = data.value
+  return !!d && (d['仿真跳过外查'] === true || d['数据身份']?.kind === 'synthetic' || !!d['仿真使用限制'])
+})
 const requestState = computed(() => traceRequest(lat.value,lon.value,radius.value))
 const canRun = computed(() => !requestState.value.error && (requestState.value.manual || store.status.has_data))
 const error = ref('')
@@ -76,7 +80,8 @@ async function run() {
   data.value = null
   error.value = ''
   const payload = {...request.payload}
-  if (candidatesText.value.trim()) payload.candidates_csv = candidatesText.value.trim()
+  if (candidatesText.value.trim() && store.status?.data_identity?.kind !== 'synthetic')
+    payload.candidates_csv = candidatesText.value.trim()
   try {
     const {result, warning} = await store._run(async () => {
       const result = await api.multiSource(payload)
@@ -89,7 +94,10 @@ async function run() {
     if (disposed || version !== requestVersion) return
     data.value = result
     error.value = warning
-    toastOk(`查询完成：返回 ${(result['综合污染源列表'] || []).length} 条候选线索`)
+    if (result['仿真跳过外查'] || result['数据身份']?.kind === 'synthetic')
+      toastOk('当前为仿真/合成数据：已跳过真实企业/排口/站点外查')
+    else
+      toastOk(`查询完成：返回 ${(result['综合污染源列表'] || []).length} 条候选线索`)
   } catch (e) {
     if (!disposed && version === requestVersion) {
       error.value = `溯源失败：${e.message}`
@@ -162,6 +170,13 @@ const centerText = computed(() => {
     </details>
 
     <template v-if="data">
+      <section v-if="syntheticLimited" class="synthetic-limit" role="status" aria-label="仿真数据限制">
+        <h3>仿真 / 合成数据限制</h3>
+        <p>{{ data['仿真使用限制'] || '当前为仿真/合成示例数据：不查询真实企业、排口、站点或外部服务，不混入补充候选。' }}</p>
+        <p v-if="data['查询用途']">{{ data['查询用途'] }}</p>
+        <p>未执行真实企业/排口/站点或外部地图查询，不混入补充候选CSV，不改变分析结果版本。</p>
+      </section>
+      <template v-else>
       <section v-if="data['污染源预测']" class="prediction" aria-label="候选排查结果">
         <h3>{{ data['污染源预测']['首选企业'] ? '首选候选' : '预测方向' }}</h3>
         <p class="prediction-answer">{{ data['污染源预测']['直接回答'] }}</p>
@@ -218,6 +233,7 @@ const centerText = computed(() => {
           <b>{{ k }}</b>{{ v }}
         </div>
       </details>
+      </template>
     </template>
   </div>
 </template>
@@ -262,6 +278,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .chip i { width: 7px; height: 7px; border-radius: 50%; }
 .note { font-size: var(--font-label); color: var(--c-sub); margin: 4px 0; }
 .note.warn { color: #e8c98a; }
+.synthetic-limit { margin:12px 0; padding:14px 16px; border:1px solid #c99f54; border-radius:8px; background:var(--c-surface-2); color:var(--c-ink); }
+.synthetic-limit h3 { margin:0 0 6px; color:#e8c98a; }
+.synthetic-limit p { margin:4px 0; font-size:var(--font-label); color:var(--c-sub); line-height:1.7; }
 
 .table-wrap { max-height: 380px; overflow: auto; border: 1px solid var(--c-border); border-radius: 8px; margin-top: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: var(--font-label); }

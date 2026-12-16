@@ -932,10 +932,13 @@ class SourceReviewStageDTests(unittest.TestCase):
             persisted[key] = '篡改侧线程卡片文本'
         listed = self.client.get('/api/side/threads', headers=self.headers).json()['threads']
         shown = next(item for item in listed if item['id'] == thread['id'])
-        self.assertEqual(shown['quote_text_source'], 'server_revalidated')
+        self.assertTrue(shown.get('quote_unverified'))
+        self.assertEqual(shown['quote_text_source'], 'unverified_historical')
+        self.assertEqual(shown['quote']['excerpt'], '')
+        self.assertEqual(shown['quote']['title'], '未核验历史引用')
         for key in ('title', 'summary', 'notice', 'excerpt'):
-            self.assertEqual(shown['quote'][key], review[key])
             self.assertNotIn('篡改', shown['quote'][key])
+        self.assertIn('不能作为当前证据', shown['quote']['summary'])
         with patch('backend.side_chat.OpenAI', side_effect=AssertionError('LLM must not run for tampered quote')):
             rejected = self.client.post('/api/side/threads/' + thread['id'] + '/chat', headers=self.headers,
                                         json={'message': '请复核', 'request_id': str(uuid4())})

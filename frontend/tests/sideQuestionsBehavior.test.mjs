@@ -62,6 +62,46 @@ test('失败问题可查看，不能覆盖已写的新草稿或冒充另一线�
   }finally{d.resolve();v.close()}
 })
 
+test('未核验历史引用与历史版本线程阻止发送并保留草稿',async()=>{
+  const v=await mount()
+  try{
+    const baseQuote={id:a,kind:'source_review',title:'未核验历史引用',summary:'未核验历史引用，不能作为当前证据。',
+      notice:'原卡片正文已隐藏',excerpt:'',selection:{stage:'comparison',comparison_id:'c'.repeat(32),snapshot_digest:'d'.repeat(64)},
+      scope:{project_id:'p',analysis_revision:1,results_revision:1},source_url:'/simple?context_id='+a}
+    v.q.threads=[{id:a,quote:baseQuote,quote_unverified:true,quote_text_source:'unverified_historical',messages:[],requests:[]}]
+    v.q.active=a;v.q.drafts[a]='仍要提问'
+    await v.settle()
+    assert.equal(v.state.activeUnverified,true)
+    let fetches=0
+    const saved=globalThis.fetch
+    globalThis.fetch=async()=>{fetches++;return saved('http://unused')}
+    try{await v.state.send()}finally{globalThis.fetch=saved}
+    assert.equal(fetches,0)
+    assert.match(v.q.error,/未核验历史引用/)
+    assert.equal(v.q.drafts[a],'仍要提问')
+    v.q.threads=[{id:a,quote:{...baseQuote,kind:'text_quote'},historical:true,messages:[],requests:[]}]
+    v.q.active=a;v.q.error='';v.q.drafts[a]='历史问题'
+    await v.settle()
+    globalThis.fetch=async()=>{fetches++;return saved('http://unused')}
+    try{await v.state.send()}finally{globalThis.fetch=saved}
+    assert.equal(fetches,0)
+    assert.match(v.q.error,/历史版本/)
+    assert.equal(v.q.drafts[a],'历史问题')
+  }finally{v.close()}
+})
+
+test('未篡改当前有效引用保持可发送状态',async()=>{
+  const v=await mount()
+  try{
+    v.q.threads=[{id:a,quote:{id:a,kind:'source_review',title:'来源复核',summary:'摘要',notice:'说明',excerpt:'**片段**',
+      selection:{stage:'comparison',comparison_id:'c'.repeat(32),snapshot_digest:'d'.repeat(64)},
+      scope:{project_id:'p',analysis_revision:1,results_revision:1},source_url:'/simple'},quote_text_source:'server_revalidated',messages:[],requests:[]}]
+    v.q.active=a;v.q.drafts[a]='正常提问';await v.settle()
+    assert.equal(v.state.activeUnverified,false)
+    assert.match(v.state.activeContext.excerpt,/片段/)
+  }finally{v.close()}
+})
+
 test('已收尾或历史已回传的解释不重复标为正在解释',async()=>{
   const v=await mount(),d=deferred()
   try{
