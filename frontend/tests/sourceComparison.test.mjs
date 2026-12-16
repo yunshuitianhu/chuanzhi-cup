@@ -40,12 +40,14 @@ async function mount(api,store,props={}){
   const candidatesURL=pathToFileURL(project+'/frontend/src/utils/sourceCandidates.js').href
   const labelsURL=pathToFileURL(project+'/frontend/src/utils/sourceLabels.js').href
   const draftURL=pathToFileURL(project+'/frontend/src/utils/comparisonDraft.js').href
+  const clockURL=pathToFileURL(project+'/frontend/src/utils/clockCorrection.js').href
   const code=compiled.replace(/from ['"]([^'"]+)['"]/g,(_match,dependency)=>{
     const target=dependency==='vue'?vueURL
       :dependency==='../utils/sourceComparison'?comparisonURL
       :dependency==='../utils/sourceCandidates'?candidatesURL
       :dependency==='../utils/sourceLabels'?labelsURL
-      :dependency==='../utils/comparisonDraft'?draftURL:fixture
+      :dependency==='../utils/comparisonDraft'?draftURL
+      :dependency==='../utils/clockCorrection'?clockURL:fixture
     return 'from '+JSON.stringify(target)
   })
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64')+'#'+key)

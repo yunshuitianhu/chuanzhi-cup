@@ -34,9 +34,12 @@ async function mount(component,api,store,props=component==='CruiseAlignment.vue'
     'export const playbackClock=()=>({start(){},stop(){}});'+
     'export const peakTrailFrame=()=>0;'+
     'export const chartLabelSize=()=>16;'+
+    'export const CLOCK_CORRECTION_NOTE="时钟修正按“记录时间＋修正秒数”计算：正值把记录时间向后移，负值向前移。";'+
+    'export const CLOCK_CORRECTION_EXAMPLES="仪器钟偏慢 N 秒填 +N；仪器钟偏快 N 秒填 −N。";'+
     'export default {render:()=>null};')
+  const clockURL=pathToFileURL(project+'/frontend/src/utils/clockCorrection.js').href
   const code=compiled.replace(/from ['"]([^'"]+)['"]/g,(_match,dependency)=>
-    'from '+JSON.stringify(dependency==='vue'?vueURL:fixture))
+    'from '+JSON.stringify(dependency==='vue'?vueURL:dependency==='../utils/clockCorrection'?clockURL:fixture))
   const {default:Component}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64')+'#'+key)
   Component.render=()=>null
   const app=renderer.createApp(Component,props),vm=app.mount({children:[]})

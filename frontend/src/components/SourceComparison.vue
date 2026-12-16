@@ -4,6 +4,7 @@ import {RouterLink} from 'vue-router'
 import {api} from '../api/client'
 import {useSessionStore} from '../stores/session'
 import {candidateEligibility,comparisonMatches} from '../utils/sourceComparison'
+import {CLOCK_CORRECTION_NOTE,CLOCK_CORRECTION_EXAMPLES,clockCorrectionLabel} from '../utils/clockCorrection'
 import {isSyntheticStatus} from '../utils/sourceCandidates'
 import ScenarioResults from './ScenarioResults.vue'
 import AskContext from './AskContext.vue'
@@ -510,10 +511,11 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
         <label>监测记录时区（如 Asia/Shanghai）
           <input id="cmp-timezone" v-model="form.monitoringTimezone" :disabled="submitting" placeholder="Asia/Shanghai" @blur="attempted=true" />
         </label>
-        <label>仪器时钟修正 秒
-          <input id="cmp-time-offset" v-model="form.timeOffsetSeconds" type="number" step="any" :disabled="submitting" @blur="attempted=true" />
+        <label>仪器时钟修正 秒（记录时间＋修正秒数）
+          <input id="cmp-time-offset" v-model="form.timeOffsetSeconds" type="number" step="any" :disabled="submitting" aria-describedby="cmp-time-offset-note" @blur="attempted=true" />
         </label>
       </div>
+      <p id="cmp-time-offset-note" class="hint" role="note">{{CLOCK_CORRECTION_NOTE}}{{CLOCK_CORRECTION_EXAMPLES}}</p>
       <p v-if="attempted&&errors.modelOrigin" role="alert" class="field-error">{{errors.modelOrigin}}</p>
       <p v-if="attempted&&errors.monitoringTimezone" role="alert" class="field-error">{{errors.monitoringTimezone}}</p>
       <p v-if="attempted&&errors.timeOffsetSeconds" role="alert" class="field-error">{{errors.timeOffsetSeconds}}</p>
@@ -628,7 +630,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
           <summary>本次确认参数快照（令牌、指纹与技术字段）</summary>
           <p>负荷 {{result.assumptions?.load_kg}} kg（原 {{result.assumptions?.original_load_kg}}，{{result.assumptions?.load_edited?'已编辑':'沿用'}}）· 排放开始 {{result.assumptions?.source_start_h}} h · 持续 {{result.assumptions?.duration_min}} min · 模拟时长 {{result.assumptions?.simulation_hours}} h</p>
           <p>参考线/流向：{{result.reference?.direction_basis}} · 来源说明：{{result.reference?.reference_note}} · {{result.reference?.alignment_source==='request_override'?'本次编辑快照（未覆盖已保存配置）':'沿用已保存配置'}}</p>
-          <p>时间：模拟开始时间 {{result.reference?.model_origin}} · 时区 {{result.reference?.monitoring_timezone}} · 时钟修正 {{result.reference?.time_offset_s}} s · {{result.assumptions?.time?.notice}}</p>
+          <p>时间：模拟开始时间 {{result.reference?.model_origin}} · 时区 {{result.reference?.monitoring_timezone}} · {{clockCorrectionLabel(result.reference?.time_offset_s)}}（记录时间＋修正秒数）· {{result.assumptions?.time?.notice}}</p>
           <p>容限依据：{{result.assumptions?.tolerance_basis}} · 绝对拟合依据：{{result.assumptions?.absolute_fit_basis || '未提供（仅相对结果）'}}</p>
           <p>候选：<span v-for="candidate in result.assumptions?.candidates||[]" :key="candidate.candidate_id" class="reason">{{candidate.name}}（{{candidate.source_kind_label}}）投影 {{fmt(candidate.projected_chainage_m,6)}} m → 对照桩号 {{fmt(candidate.requested_chainage_m,6)}} m{{candidate.position_edited?'（已编辑）':''}}；</span></p>
           <p class="hint">对照令牌 {{result.comparison_id}} · 输入指纹 <code>{{result.scope?.input_fingerprint}}</code> · 模型条件摘要 <code>{{result.model_conditions?.digest}}</code></p>

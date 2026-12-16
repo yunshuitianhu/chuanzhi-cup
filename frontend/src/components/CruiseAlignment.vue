@@ -1,4 +1,5 @@
 <script setup>
+import {CLOCK_CORRECTION_NOTE,CLOCK_CORRECTION_EXAMPLES} from '../utils/clockCorrection'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useRoute } from 'vue-router'
@@ -235,7 +236,7 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
           <label>位置歧义距离容差 m<input v-model.number="ambiguity" type="number" min="0" max="50" :disabled="locked" @input="configChanged" /></label>
           <label>航速排查阈值 m/s<input v-model.number="maxSpeed" type="number" min="0.1" max="50" :disabled="locked" @input="configChanged" /></label>
         </div>
-        <p>时钟修正为“记录时间＋修正秒数”；正值把记录向后移。建议时间来自首条可解析记录，仍须核实是否对应模拟开始时间。距离与航速阈值是排查设定，不代表仪器已校准。</p>
+        <p>时钟修正为“记录时间＋修正秒数”；{{CLOCK_CORRECTION_NOTE}}{{CLOCK_CORRECTION_EXAMPLES}} 建议时间来自首条可解析记录，仍须核实是否对应模拟开始时间。距离与航速阈值是排查设定，不代表仪器已校准。</p>
       </details>
       <label class="check"><input v-model="confirmed" type="checkbox" :disabled="locked" />我已核对参考线按模型上游至下游排列，并核对模拟开始时间</label>
       <p v-if="saveWaiting" class="save-wait" role="status">正在等待回放或其他读取完成，请稍候；已填写的参考线、时间原点和说明均保留。</p>
