@@ -344,7 +344,7 @@ onBeforeUnmount(() => {
 watch(() => [store.status.has_data, store.status.black_spot_count, store.status.analysis_revision, store.status.detection_algorithm_version, store.status.results_revision], load)
 watch([showHeat, showClusters, showTop5, showTrack, heatRadius, heatOpacity], () => render())
 watch(selectedId,renderSelection)
-watch(selectedId,id=>{ if (focusingFromParent) return; emit('select',id===null?null:(data.value?.samples?.find(sample=>sample.id===id)||null)) })
+watch(selectedId,id=>{ if (focusingFromParent) return; emit('select',id===null?null:(data.value?.samples?.find(sample=>sample.id===id)||null)) }, {flush:'sync'})
 let focusingFromParent = false
 function focusEvidence() {
   const sample=data.value?.samples?.find(s=>s.id===props.focusSampleId)
@@ -352,9 +352,11 @@ function focusEvidence() {
     if (selectedId.value !== null) { focusingFromParent = true; selectedId.value = null; nearbyIds.value = []; focusingFromParent = false }
     return
   }
+  // 父组件选中了本图暂时没有的采样点（如预警列表在候选面板中选择）时，不把本图置空、不向父组件回传 null。
+  if (!sample) return
   focusingFromParent = true
-  selectedId.value=sample?.id??null
-  nearbyIds.value=sample?[sample.id]:[]
+  selectedId.value=sample.id
+  nearbyIds.value=[sample.id]
   focusingFromParent = false
 }
 watch(()=>props.focusSampleId,focusEvidence)

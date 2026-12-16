@@ -11,6 +11,25 @@ import { isQuestionContext, questionContextMatches, contextQuestion, sourceRevie
  */
 // 本页运行期间是否曾拿到过同批对照令牌（刷新即清空，不持久化）。
 let comparisonTokenHeld = false
+/** @returns {boolean} */
+function hasComparisonDraft() {
+  try {
+    const raw = globalThis.sessionStorage?.getItem('wq:comparison-inputs')
+    if (!raw) return false
+    const parsed = JSON.parse(raw)
+    return !!(parsed && parsed.v === 1 && parsed.inputs && typeof parsed.inputs === 'object')
+  } catch { return false }
+}
+
+// 同批对照草稿 scope 用的会话内单调计数（sessionStorage，不随 Pinia state 重建回退）：每次 adoptProject 完成后 +1。
+function bumpRevisionEpoch() {
+  try {
+    const key = 'wq:revision-epoch'
+    const n = (Number(globalThis.sessionStorage?.getItem(key)) || 0) + 1
+    globalThis.sessionStorage?.setItem(key, String(n))
+    return n
+  } catch { return 0 }
+}
 
 export const useSessionStore = defineStore('session', {
   /** @returns {import('../types/contracts').SessionState} */
@@ -303,8 +322,8 @@ export const useSessionStore = defineStore('session', {
     },
     /** 刷新/离开页面后旧对照令牌不可复用（仅标记提示，不保存旧证据、不自动计算）。 */
     markComparisonExpired() {
-      // 只有曾在本页持有过对照令牌（模块内存态，不落盘）才算“失效”；首次打开从未持有过时不误报。
-      if (!comparisonTokenHeld && !this.comparisonInvalidated) return
+      // 刷新/重新进入后：曾在本页持有过令牌、或本地保留了同批对照输入草稿，都视为“旧对照令牌已失效”（仅提示，不复用旧证据、不自动计算）。
+      if (!comparisonTokenHeld && !this.comparisonInvalidated && !hasComparisonDraft()) return
       this.comparisonInvalidated = true
     },
     /** @param {string|null} [comparisonId] */
@@ -520,6 +539,7 @@ export const useSessionStore = defineStore('session', {
         this.chatMessages = (await api.chatHistory()).messages
         if (this.status.has_data) await this.refreshPreview()
         this.workspaceRevision++
+        bumpRevisionEpoch()
       } catch (e) {
         this.ready = false
         throw e

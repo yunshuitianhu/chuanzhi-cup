@@ -8,7 +8,9 @@ export function sanitizeInputs(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const out = { candidates: [] }
   for (const field of STRING_FIELDS) {
-    if (typeof value[field] === 'string') out[field] = value[field].slice(0, 20000)
+    const v = value[field]
+    // 数字输入框的 v-model 会给出 number（如 toleranceMgL:0.25），统一转成字符串保存，否则会被整字段丢弃。
+    if (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))) out[field] = String(v).slice(0, 20000)
   }
   if (Array.isArray(value.candidates)) {
     out.candidates = value.candidates
@@ -16,7 +18,14 @@ export function sanitizeInputs(value) {
       .slice(0, 3)
       .map(item => ({ id: item.id, chainage: typeof item.chainage === 'string' ? item.chainage.slice(0, 40) : '', edited: item.edited === true }))
   }
-  if (!out.candidates.length && !out.toleranceMgL && !out.toleranceBasis) return null
+  // 只要白名单里任一输入与“初始空表单”不同（选候选、填容限/依据、说明、负荷、时段等），草稿就有效；初始字段（如 referencePathText:'[]'）不算用户输入，纯空/初始草稿仍返回 null。
+  const PRISTINE = { referencePathText: '[]', monitoringTimezone: 'Asia/Shanghai', timeOffsetSeconds: '0' }
+  // 白名单字段按接受类型还原：toleranceMgL 等可能是数字（number 输入框的 v-model），必须按字符串比较，不能因类型不同被丢弃。
+  const filled = STRING_FIELDS.some((field) => {
+    const v = (out[field] === undefined || out[field] === null) ? '' : String(out[field]).trim()
+    return v !== '' && v !== (PRISTINE[field] ?? '')
+  })
+  if (!out.candidates.length && !filled) return null
   return out
 }
 

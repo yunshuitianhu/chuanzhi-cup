@@ -12,6 +12,9 @@ const props=defineProps({
   notice:{type:String,default:''},
 })
 const emit=defineEmits(['update:selectedId'])
+/** 候选面板内即时显示选择（父组件经 selectedId 回传后以父值为准）。 */
+const localPick=ref(null)
+const shownSelected=computed(()=>props.selectedId!==null&&props.selectedId!==undefined?props.selectedId:localPick.value)
 const store=useSessionStore()
 const candidatesCsv=ref(''),result=ref(null),resultCsv=ref(''),loading=ref(false),error=ref(''),stale=ref(false)
 let requestToken=0,controller=null,disposed=false
@@ -92,7 +95,10 @@ async function load(){
 }
 function choose(event){
   const value=event.target?.value
+  // 仅通知父组件用户选择；父组件处理后再通过 selectedId 回传，避免父/子事件名约定不一致时卡在空值。
   emit('update:selectedId',value===''||value===null||value===undefined?null:Number(value))
+  if(value===''||value===null||value===undefined)localPick.value=null
+  else localPick.value=Number(value)
 }
 function fmt(value){return value!==null&&value!==undefined&&Number.isFinite(Number(value))
   ? Number(Number(value).toPrecision(5)).toString() : '—'}
@@ -109,7 +115,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
     <p v-if="synthetic" class="synthetic-badge" role="note">仿真示例数据：候选仅限明确标注的仿真测试位置；不关联真实企业、排口或责任，不调用外部查询。</p>
     <div class="picker">
       <label>预警采样点
-        <select :value="selectedId ?? ''" :disabled="!warnings.length || store.switchingProject || store.loading || store.chatRunning" @change="choose">
+        <select :value="shownSelected ?? ''" :disabled="!warnings.length || store.switchingProject || store.loading || store.chatRunning" @change="choose">
           <option value="">请选择预警采样记录</option>
           <option v-for="warning in warnings" :key="warning.id" :value="warning.id">#{{ warning.id + 1 }} · {{ warning.time || '时间未提供' }} · {{ warning.severity || warning.grade || '预警' }}</option>
         </select>

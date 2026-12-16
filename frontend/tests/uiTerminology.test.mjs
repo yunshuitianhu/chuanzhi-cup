@@ -83,7 +83,7 @@ test('简易版与首页：主导航动作、样例预选不自动载入、过�
   assert.match(retest,/对照有效 · /)
   const comparison=read('components/SourceComparison.vue')
   assert.match(comparison,/重新填入上次参数继续核对/)
-  assert.match(comparison,/已填入上次填写的对照参数（未运行，需重新确认）/)
+  assert.match(comparison,/可恢复上次填写的对照参数（尚未填入，未运行，需重新确认）/)
   assert.match(comparison,/核对原始证据/)
   assert.match(comparison,/showAllIds/)
 })

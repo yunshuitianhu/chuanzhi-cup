@@ -19,6 +19,7 @@ const synthetic=computed(()=>props.preview.synthetic===true||isSyntheticStatus(s
 const wqSource=computed(()=>props.preview.model?.wq_source||{available:false,ready:false})
 const modelRange=computed(()=>Array.isArray(wqSource.value.chainage_range)?wqSource.value.chainage_range:null)
 const simulationHours=computed(()=>Number(wqSource.value.simulation_hours))
+const simulationHoursText=computed(()=>Number.isFinite(simulationHours.value)?`${simulationHours.value} h`:'待补充')
 const reference=computed(()=>props.preview.reference||{})
 const candidateRows=ref((props.preview.candidates||[]).map(candidate=>{
   const eligibility=candidateEligibility(candidate,props.preview)
@@ -173,19 +174,21 @@ function invalidate(message=true){
   const wasActive=!!result.value||submitting.value||activeRequest
   if(result.value?.comparison_id)store.clearSourceComparison(result.value.comparison_id)
   else if(store.sourceComparison)store.clearSourceComparison(store.sourceComparison.comparison_id)
-  clearComparisonInputs(inputStorage())
+  // 仅因编辑输入/取消勾选确认而失效时，输入草稿仍应保留（刷新可恢复）；只有显式“不再提示”才清空草稿。
+  const keepDraft=message==='input'
+  if(!keepDraft)clearComparisonInputs(inputStorage())
   requestToken++;controller?.abort();controller=null;submitting.value=false;activeRequest=false;waiting.value=false
   result.value=null;error.value=''
   if(wasActive&&message)stale.value=true
 }
 watch(inputSnapshot,(next,prev)=>{
   if(prev===undefined||next===prev)return
-  invalidate(true)
+  invalidate('input')
   if(form.confirmed)form.confirmed=false
 },{flush:'sync'})
 watch(()=>form.confirmed,(next,prev)=>{
   if(prev===undefined||next===prev)return
-  if(submitting.value||result.value||activeRequest)invalidate(true)
+  if(submitting.value||result.value||activeRequest)invalidate('input')
 },{flush:'sync'})
 watch(()=>form.referencePathText,(next,prev)=>{
   if(prev===undefined||next===prev)return
@@ -197,6 +200,7 @@ watch(()=>form.referencePathText,(next,prev)=>{
     }
   }
 },{flush:'sync'})
+// 草稿/结果作用域 = [workspaceRevision, 项目 id, 分析版本, 结果版本]。刷新后 bootstrap 完成前缓存的 workspaceRevision 可能是 0，所以读取草稿时（savedDraft）会用 sessionStorage 的单调计数构造同格式 scope。
 const scopeKey=computed(()=>JSON.stringify([store.workspaceRevision,store.projectState.current?.id??null,
   store.status.analysis_revision??0,store.status.results_revision??0]))
 watch(scopeKey,(next,prev)=>{if(prev===undefined||next===prev)return;invalidate(true);recoveryNotice.value=null;clearOnUnmount=false})
@@ -294,7 +298,8 @@ async function run(){
     }
     result.value=data
     store.rememberSourceComparison(data)
-    saveComparisonInputs(inputStorage(),captured.scopeKey,resultInputs())
+    // 提交成功后不重写本地输入草稿：对照成功后禁用输入，旧草稿不应停留在 sessionStorage 里提示“可恢复”。
+    clearComparisonInputs(inputStorage())
     clearOnUnmount=true
   }catch(e){
     if(token===requestToken&&captured.current()&&e.name!=='AbortError')
@@ -354,12 +359,21 @@ function resultInputs(){return {
   toleranceBasis:form.toleranceBasis,deltaToleranceMgL:form.deltaToleranceMgL,absoluteFitBasis:form.absoluteFitBasis,
 }}
 function draftInputs(){const candidates=candidateRows.value.filter(row=>row.selected).map(row=>({id:row.candidate_id,chainage:row.chainage,edited:row.chainageEdited}))
-  if(!candidates.length&&form.toleranceMgL===''&&!form.toleranceBasis.trim())return null
+  const t=String(form.toleranceMgL??'').trim()
+  const b=String(form.toleranceBasis??'').trim()
+  const path=String(form.referencePathText??'').trim()
+  const note=String(form.referenceNote??'').trim()
+  const origin=String(form.modelOrigin??'').trim()
+  // 仅当没有任何可恢复输入（未选候选、未填容限/依据、参考线仍是初始空数组或未填说明）时不保存草稿。
+  const pathPristine=!path||path==='[]'
+  if(!candidates.length&&!t&&!b&&pathPristine&&!note&&!origin)return null
   return {...resultInputs(),candidates}}
 /** 刷新/离开后草稿只在 sessionStorage 保存“输入”；令牌、结果、确认勾选永不恢复，也不会自动提交。 */
 function restoreDraftInputs(){
-  const saved=recoveryNotice.value?.saved
+  const saved=recoveryDraft.value||savedDraft()
   if(!saved||store.switchingProject)return
+  // 已存在有效对照时，不再用输入草稿“恢复”。
+  if(store.sourceComparison)return
   const byId=new Map((saved.candidates||[]).map(c=>[c.id,c]))
   for(const row of candidateRows.value){
     const hit=byId.get(row.candidate_id)
@@ -369,27 +383,49 @@ function restoreDraftInputs(){
     if(typeof saved[key]==='string')form[key]=saved[key]
   }
   form.confirmed=false
-  recoveryNotice.value=null
+  recoveryDraft.value=null
+  // 恢复后把同一份输入写到当前 scope：若旧草稿 scope 是 bootstrap 前的临时值，随后组件重建/刷新仍能找回同一份输入（不恢复确认）。
+  if(store.workspaceRevision)saveComparisonInputs(inputStorage(),scopeKey.value,draftInputs())
 }
-function dismissRecovery(){clearComparisonInputs(inputStorage());recoveryNotice.value=null}
-let clearOnUnmount=false
+function dismissRecovery(){recoveryDismissed=true;clearComparisonInputs(inputStorage());recoveryDraft.value=null;recoveryNotice.value=null}
+let clearOnUnmount=false,recoveryDismissed=false
+function savedDraft(){const storage=inputStorage();let scope=scopeKey.value;
+  // 刷新后首次 bootstrap 完成前 workspaceRevision 可能仍为 0：此时按 sessionStorage 里单调计数（每次 adoptProject +1）构造候选 scope 再读取，避免把刚恢复的草稿判为“换了项目”而丢弃。
+  if(!store.workspaceRevision){let n=0;try{n=Number(storage?.getItem('wq:revision-epoch'))||0}catch{n=0}
+    if(n>0){const cur=JSON.parse(scope);cur[0]=n;scope=JSON.stringify(cur)}}
+  return loadComparisonInputs(storage,scope)}
+const recoveryDraft=ref(null)
+const RECOVERY_COPY={title:'可恢复上次填写的对照参数（尚未填入，未运行，需重新确认）。',text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；点击下方按钮才会把上次填写的参数填回表单，请核对后重新勾选确认再运行。'}
+const recoveryRendered=computed(()=>recoveryNotice.value||RECOVERY_COPY)
+// 恢复提示只反映“存在可恢复的同范围草稿”，恢复或结果生成后自动隐藏。
+const recoveryVisible=computed(()=>!!(recoveryDraft.value||recoveryNotice.value))
+function refreshRecovery(){if(!recoveryDismissed&&!store.sourceComparison&&!result.value)recoveryDraft.value=savedDraft();else if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null}
 onMounted(()=>{
-  // 仅在已有同范围草稿时恢复“输入”字段并提示；不恢复令牌/结果/确认，也不会自动运行。
-  const saved=loadComparisonInputs(inputStorage(),scopeKey.value)
-  if(saved&&!store.sourceComparison&&!result.value&&draftInputs.value)recoveryNotice.value={saved:saved,title:'已填入上次填写的对照参数（未运行，需重新确认）。',text:'页面刷新或离开后原对照令牌已失效，不会复用旧结果，也不会自动计算；点击下方按钮才会把上次填写的参数填回表单，请核对后重新勾选确认再运行。'}
+  // 仅在已有同范围输入草稿时提示；不恢复令牌/结果/确认，也不会自动运行。
+  // 刷新后初始 form 为空，不能用 draftInputs 作守卫；只要本地存有同 scope 的输入草稿就提示（不恢复令牌/结果/确认）。
+  refreshRecovery()
 })
-watch(draftInputs,value=>{if(!result.value&&!submitting.value)saveComparisonInputs(inputStorage(),scopeKey.value,value)}, {deep:true})
+// 草稿可能在组件挂载之后才写入（如预览返回、阈值变化后 flush），或 scope 变化使旧草稿失效：随 scope 与来源重新读取，“点过不再提示”后保持关闭。
+watch([scopeKey,()=>store.sourceComparison,result],()=>{if(recoveryDraft.value&&(store.sourceComparison||result.value))recoveryDraft.value=null;else if(!recoveryDraft.value)refreshRecovery()},{flush:'sync'})
+// 只在表单草稿真正变化时写入（或清除）本地输入草稿；“已提交过有效对照”时不再重写草稿，避免卸载/重建同名组件时互相覆盖删除。
+watch(draftInputs,(value,prev)=>{
+  if(prev===undefined||submitting.value)return
+  if(result.value||store.sourceComparison){saveComparisonInputs(inputStorage(),scopeKey.value,null);return}
+  saveComparisonInputs(inputStorage(),scopeKey.value,value)
+  if(value&&!recoveryDismissed&&!recoveryDraft.value)refreshRecovery()
+}, {deep:true, flush:'post'})
 watch(result,value=>{recordQuery.value='';showAllIds.value=false;if(value)recoveryNotice.value=null})
 onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
-  if(!result.value&&store.sourceComparison==null&&!clearOnUnmount)saveComparisonInputs(inputStorage(),scopeKey.value,draftInputs())})
+  // 卸载：只补充保存已有输入；草稿已经为空时不调用保存（保存空值会删除刚写入的同 scope 草稿，如隐藏/重建组件时）。
+  if(!result.value&&store.sourceComparison==null&&!clearOnUnmount){const d=draftInputs();if(d)saveComparisonInputs(inputStorage(),scopeKey.value,d)}})
 </script>
 <template>
   <section id="source-comparison" class="source-comparison" aria-label="确认后同批情景对照">
     <h3>确认后自动情景对照</h3>
     <details class="lead-details"><summary>这一步做什么、会改动什么</summary><p class="lead">核对并可编辑候选、参考线/流向、时间时区、负荷假设与容限；只有明确确认后才会在服务端复用当前模型，对同一批已配准观测比较零负荷、当前源和所选候选。不调用 AI、不保存项目、不修改当前模型。</p></details>
     <p v-if="synthetic" class="synthetic-badge" role="note">仿真示例数据：候选为受控仿真测试位置，不代表真实企业、排口、责任或概率；不调用外部查询。</p>
-    <div v-if="recoveryNotice" class="recovery" role="status">
-      <p><strong>{{recoveryNotice.title}}</strong> {{recoveryNotice.text}}</p>
+    <div v-if="recoveryVisible" class="recovery" role="status">
+      <p><strong>{{recoveryRendered.title}}</strong> {{recoveryRendered.text}}</p>
       <button type="button" class="mini rerun-from-draft" @click="restoreDraftInputs">重新填入上次参数继续核对</button>
       <button type="button" class="mini" @click="dismissRecovery">不再提示</button>
     </div>
@@ -463,7 +499,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()
       <dl class="snapshot">
         <div><dt>当前模型源位置（沿参考线，m）</dt><dd>{{fmt(wqSource.chainage_m,6)}} m</dd></div>
         <div><dt>指标 / 组分</dt><dd>{{reference.constituent==='do'?'溶解氧':'氨氮'}} / {{wqSource.pollutant_type||'—'}}</dd></div>
-        <div><dt>模型模拟时长</dt><dd>{{simulationHours}} h</dd></div>
+        <div><dt>模型模拟时长</dt><dd>{{simulationHoursText}}</dd></div>
         <div><dt>模型水质网格</dt><dd>{{modelRange?`${fmt(modelRange[0],6)}–${fmt(modelRange[1],6)} m`:'—'}}</dd></div>
       </dl>
       <div class="fields">
