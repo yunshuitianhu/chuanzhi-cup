@@ -36,6 +36,7 @@ async function mount(name,initialProps={},query={},options={}){
   const url=dep==='vue'?vueURL
    :dep==='../utils/questionContextSelection'?pathToFileURL(project+'/frontend/src/utils/questionContextSelection.js').href
    :(dep==='../utils/ragStage.js'||dep==='../utils/ragStage')?pathToFileURL(project+'/frontend/src/utils/ragStage.js').href
+   :dep==='../utils/textSize'?pathToFileURL(project+'/frontend/src/utils/textSize.js').href
    :fixture
   return 'from '+JSON.stringify(url)
  })

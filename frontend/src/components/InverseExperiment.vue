@@ -200,13 +200,13 @@ function exportJson() {
 <template>
   <details class="inverse-experiment" @toggle="onToggle">
     <summary>
-      <span>受控反演实验</span>
+      <span>受控单源反推实验</span>
       <small>固定场景 · 不读取当前项目数据</small>
     </summary>
     <div class="ie-body">
       <p class="ie-scope">
         在固定均匀河段和保守氨氮条件下，检验“能否从观测反推源位置与负荷”，并把估计送进下游情景预览。
-        这是合成/受控实验，不是现场反演，也不认定责任。
+        这是合成/受控实验，不是现场反推，也不认定责任。
       </p>
       <p v-if="scenarioError" class="ie-alert" role="alert">场景读取失败：{{ scenarioError }}</p>
       <p v-if="loadingScenarios" class="ie-muted">正在读取场景…</p>
@@ -218,7 +218,7 @@ function exportJson() {
             </select>
           </label>
           <button class="mini primary" :disabled="running || !selected" @click="run">
-            {{ running ? `计算中… ${elapsed.toFixed(1)} s` : '运行受控反演' }}
+            {{ running ? `计算中… ${elapsed.toFixed(1)} s` : '运行受控单源反推' }}
           </button>
         </div>
 
@@ -259,7 +259,7 @@ function exportJson() {
             <span>观测 <b>{{ diagnostics.observation_count }}</b></span>
             <span>加权 RMSE <b>{{ fmt(diagnostics.weighted_rmse, 3) }}</b></span>
             <span>信号改善 <b>{{ fmt(result.signal_improvement, 2) }}</b></span>
-            <span>正演次数 <b>{{ diagnostics.forward_evaluations }}</b></span>
+            <span>正向试算次数 <b>{{ diagnostics.forward_evaluations }}</b></span>
             <span v-if="diagnostics.grid_check">网格复核 <b>{{ fmt(diagnostics.grid_check.normalized_rms_difference, 3) }}</b> / 限 {{ diagnostics.grid_check.limit }}</span>
             <span v-if="diagnostics.holdout">留出加权 RMSE <b>{{ fmt(diagnostics.holdout.weighted_rmse, 3) }}</b> / 限 {{ diagnostics.holdout.limit }}</span>
           </div>

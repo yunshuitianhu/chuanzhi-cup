@@ -445,7 +445,7 @@ test('未配置模型Key时保留问题并提示离线能力，不发送请求',
     await v.state.send()
     assert.equal(v.calls.length,0)
     assert.equal(v.state.input,'解释一下溶解氧')
-    assert.match(v.state.aiNotice,/未配置 DeepSeek Key/)
+    assert.match(v.state.aiNotice,/未配置服务端模型密钥/)
     assert.match(v.state.aiNotice,/示例|基础筛查/)
   }finally{v.close()}
 })
@@ -528,7 +528,7 @@ test('只读来源复核卡过期409撤掉卡片但保留问题，未配置Key�
     globalThis.fetch=async()=>{count++;return {ok:true,body:[],headers:{get:()=>null}}}
     await w.state.send()
     assert.equal(count,0)
-    assert.match(w.state.aiNotice,/未配置 DeepSeek Key/)
+    assert.match(w.state.aiNotice,/未配置服务端模型密钥/)
     assert.equal(w.store.questionContext.id,card.id)
     assert.equal(w.state.input,'无Key时保留的问题与卡片')
   }finally{w.close()}

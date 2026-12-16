@@ -65,7 +65,7 @@ const autoBlockedTitle = computed(()=>store.questionContext?.kind==='source_revi
 const aiConfigured = computed(()=>!store.config?.keys || store.config.keys.deepseek!==false)
 function ensureAi(){
   if(aiConfigured.value){aiNotice.value='';return true}
-  aiNotice.value='未配置 DeepSeek Key：可先载入内置示例、查看图表和运行基础筛查；AI 问答与报告需在服务端配置 Key 并重启后端后重试。'
+  aiNotice.value='未配置服务端模型密钥：可先载入内置示例、查看图表和运行基础筛查；AI 问答与报告需在服务端配置模型密钥（.env）并重启后端后重试。'
   return false
 }
 async function recheckConfig(){

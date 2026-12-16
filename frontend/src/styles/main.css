@@ -28,6 +28,7 @@
   --sev-moderate:#FF4500;
   --sev-severe:#DC143C;
   --sev-critical:#8B0000;
+  /* 图表刻度/图例字号由 utils/textSize.js 的 chartLabelSize(标准16/大字18) 写进 ECharts option；此处保留变量与 JS 一致，供文档与对照。 */
   --font-chart:16px;
 }
 /* 大字模式：正文/表单/关键信息/辅助整体放大，正文仍不小于 18px；不改浏览器缩放。 */
@@ -51,3 +52,21 @@ summary{cursor:pointer}
 ::-webkit-scrollbar-thumb{background:#3a5264;border-radius:8px}
 ::-webkit-scrollbar-track{background:transparent}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* 地图署名与缩放：Leaflet 默认署名 12px 过小；放大到辅助字号、允许换行并保留完整链接。
+   390 宽等小屏把署名压缩成只读“i”图标，点击展开完整署名；署名放在地图下方，不遮挡选点。 */
+.leaflet-container .leaflet-control-attribution{font-size:var(--font-small);line-height:1.45;background:#0c1520;color:#dbe8ef;white-space:normal;overflow-wrap:anywhere}
+.leaflet-container .leaflet-control-attribution a{color:#9fe0f2;text-decoration:underline;text-underline-offset:2px}
+.leaflet-container .leaflet-control-attribution a[href^="https://leafletjs.com"]{color:#ffd27a}
+.leaflet-container .leaflet-bar a{width:36px;height:36px;line-height:36px;font-size:22px;font-weight:600;color:#0c1520;background:#f2f7fa;border-bottom-color:#c5d3dc}
+.leaflet-container .leaflet-bar a.leaflet-disabled{color:#51626e;background:#d6e0e6}
+.leaflet-container .leaflet-bar a:hover,.leaflet-container .leaflet-bar a:focus-visible{background:#ffffff;color:#000}
+.leaflet-container .leaflet-touch .leaflet-bar a{width:40px;height:40px;line-height:40px}
+.leaflet-container .leaflet-control-attribution.attribution-compact{font-size:0;padding:0;line-height:0;cursor:pointer}
+.leaflet-container .leaflet-control-attribution.attribution-compact a[href^="https://leafletjs.com"]{display:inline-flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;font-size:var(--font-key);font-weight:700;text-decoration:none;color:#0c1520;background:#f2f7fa;border:1px solid #c5d3dc;border-radius:6px}
+.leaflet-container .leaflet-control-attribution.attribution-compact a[href^="https://leafletjs.com"]::before{content:"署名 ⓘ"}
+.leaflet-container .leaflet-control-attribution.attribution-compact.attribution-expanded{font-size:var(--font-small);padding:2px 6px;line-height:1.45;max-width:calc(100% - 76px);cursor:auto}
+.leaflet-container .leaflet-control-attribution.attribution-compact.attribution-expanded a[href^="https://leafletjs.com"]{min-width:0;min-height:0;font-size:inherit;font-weight:400;background:transparent;border:0;border-radius:0;text-decoration:underline;color:#9fe0f2}
+.leaflet-container .leaflet-control-attribution.attribution-compact.attribution-expanded a[href^="https://leafletjs.com"]::before{content:none}
+/* 首屏收紧（≤600px）：顶栏与简易头留白更小，避免按钮换行把首屏内容推低；字号沿用变量不缩小。 */
+@media(max-width:600px){.tabs{padding:4px 8px;row-gap:2px}.tabs>.tab-links{padding:2px}.tabs .tab{height:32px}.tabs .text-size-toggle{min-height:32px;padding:0 8px}}

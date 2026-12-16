@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import heroImage from '../assets/water-drop-hero.jpg'
 import TechTextLine from '../components/TechTextLine.vue'
 
@@ -43,16 +44,18 @@ onBeforeUnmount(() => { disposed = true; disposeEffect() })
         <span class="title-line" aria-hidden="true"><TechTextLine text="与检测助手" /><span class="title-dot">.</span></span>
       </h1>
       <p class="welcome-description">读懂水质变化，追寻污染线索。<br>连接监测数据、可视分析与智能研判。</p>
-      <div class="welcome-entries">
-      <RouterLink class="welcome-enter" to="/simple">
-        <span>进入简易版</span>
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7" stroke="currentColor" stroke-width="1.5"/></svg>
-      </RouterLink>
-      <RouterLink class="welcome-enter" to="/chat">
-        <span>进入专业版</span>
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7" stroke="currentColor" stroke-width="1.5"/></svg>
-      </RouterLink>
+      <div class="welcome-entries" role="group" aria-label="选择使用方式">
+        <RouterLink class="welcome-enter primary quick-s04" to="/simple?sample=S04#simple-data" data-s04-entry>
+          <span>用 S04 仿真样例体验</span>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7" stroke="currentColor" stroke-width="1.5"/></svg>
+        </RouterLink>
+        <RouterLink class="welcome-enter secondary" to="/simple#simple-data" data-import-entry>
+          <span>导入我的数据</span>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7" stroke="currentColor" stroke-width="1.5"/></svg>
+        </RouterLink>
+        <RouterLink class="welcome-pro-link" to="/chat">进入专业工作台 →</RouterLink>
       </div>
+      <p class="welcome-entry-note">S04 为模拟生成的仿真示例，不是现场实测；基础筛查与图表无需模型密钥。选择样例不会自动载入，也不会覆盖当前作业。</p>
       <p class="welcome-caption">从观测出发 · 以证据为依据</p>
     </section>
 
@@ -84,6 +87,9 @@ h1{font-size:clamp(42px,4.2vw,78px);line-height:1.4;font-weight:400;letter-spaci
 .welcome-entries{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
 .welcome-description{font-size:clamp(17px,1.35vw,20px);line-height:1.8;letter-spacing:.06em;color:#d5e4e9;margin:0 0 37px}
 .welcome-enter{display:inline-flex;align-items:center;justify-content:space-between;gap:clamp(16px,3vw,46px);min-height:58px;padding:0 clamp(14px,1.8vw,24px);background:#c2e5df;color:#18343c;border:1px solid #d4eee8;border-radius:3px;text-decoration:none;font-size:clamp(18px,1.3vw,20px);font-weight:600;letter-spacing:.06em;transition:background .25s,transform .25s,box-shadow .25s}
+.welcome-enter.secondary{background:#16303e;color:#e3f3f3;border-color:#8fb9c2}.welcome-enter.secondary:hover{background:#1d3d4d;box-shadow:none}
+.welcome-entry-note{max-width:32em;font-size:clamp(15px,1.05vw,17px);line-height:1.75;color:#c9dde1;margin:16px 0 0}
+.welcome-pro-link{display:inline-block;color:#d8f1f1;font-size:clamp(17px,1.2vw,19px);text-underline-offset:5px;min-height:40px;line-height:40px}
 .welcome-enter svg{width:22px;height:22px;transition:transform .25s}.welcome-enter:hover{background:#ddf3ee;box-shadow:0 6px 32px #bce4dc20;transform:translateY(-2px)}.welcome-enter:hover svg{transform:translateX(4px)}.welcome-enter:focus-visible{outline:2px solid #f0ffff;outline-offset:6px}
 .welcome-caption{font-size:16px;letter-spacing:.08em;color:#c5d8dd;margin:17px 0 0}
 .welcome-footer{display:flex;align-items:center;justify-content:space-between;margin:0 5.2%;padding:25px 0 28px;border-top:1px solid #d2eef21c;color:#c5d8dd;font-size:16px;letter-spacing:.08em}

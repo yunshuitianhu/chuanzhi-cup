@@ -7,10 +7,14 @@
  * 导致该面板三个值恒为空白且无任何报错。用"按实际字段渲染"的方式
  * 从结构上避免同类问题。
  */
-import { computed } from 'vue'
+import { inject, computed } from 'vue'
 import EChart from './EChart.vue'
+import { chartLabelSize } from '../utils/textSize'
 import QualitySummary from './QualitySummary.vue'
 
+// EChart 提供响应式字号（chartTextSize）：标准 16、大字 18；统一切换后图内刻度/图例/提示同步变化。
+const chartTextSize = inject('chartTextSize', null)
+const chartFont = computed(() => chartLabelSize(chartTextSize?.value))
 const props = defineProps({ data: { type: Object, required: true } })
 
 const res = computed(() => props.data?.result || {})
@@ -24,7 +28,7 @@ const distOption = computed(() => {
     grid: { left: 72, right: 40, top: 16, bottom: 24 },
     tooltip: {
       backgroundColor: 'rgba(20,30,40,.95)', borderColor: '#2a3947',
-      textStyle: { color: '#e8eef5', fontSize: 18 },
+      textStyle: { color: '#e8eef5', fontSize: chartFont.value },
     },
     xAxis: {
       type: 'value',
@@ -41,7 +45,7 @@ const distOption = computed(() => {
       data: Object.entries(d).map(([k, v]) => ({
         value: v, itemStyle: { color: COLOR[k] || '#2ea3f2' },
       })),
-      label: { show: true, position: 'right', color: '#e8eef5', fontSize: 16 },
+      label: { show: true, position: 'right', color: '#e8eef5', fontSize: chartFont.value },
     }],
   }
 })

@@ -121,7 +121,37 @@ function selectSource(source, automatic = false) {
 
 function initMap() {
   if (map || !el.value) return
+  // 小屏（≤640px 或容器宽度 ≤640px）：署名默认收成“署名 ⓘ”按钮，点击后展开完整署名（含 Leaflet 链接）；
+  // 署名栏移到底部、缩放按钮留在左上，二者不盖住中间的选点区域。
+  function setupAttribution() {
+    const control = map.attributionControl && map.attributionControl.getContainer && map.attributionControl.getContainer()
+    if (!control) return
+    control.setAttribute('aria-label', '地图署名与数据来源')
+    const sync = () => {
+      const container = map.getContainer()
+      const width = container.clientWidth || window.innerWidth || 0
+      const small = width > 0 && width <= 640 || window.innerWidth <= 640
+      control.classList.toggle('attribution-compact', small)
+      if (!small) control.classList.remove('attribution-expanded')
+    }
+    control.addEventListener('click', event => {
+      if (!control.classList.contains('attribution-compact')) return
+      if (event.target && event.target.closest && event.target.closest('a')) {
+        event.stopPropagation(); return
+      }
+      control.classList.toggle('attribution-expanded')
+    })
+    // Leaflet 默认给署名栏 click 加了 disableClickPropagation 之外的阻止冒泡；点击后同步展开态并阻止链接默认跳转（保留 href 供长按/复制）。
+    control.addEventListener('click', event => {
+      if (!control.classList.contains('attribution-compact')) return
+      if (event.target && event.target.closest && event.target.closest('a') && control.classList.contains('attribution-expanded')) event.preventDefault()
+    })
+    map.on('resize', sync)
+    sync()
+    setTimeout(sync, 0)
+  }
   map = L.map(el.value, { zoomControl: true, attributionControl: true, minZoom:1, worldCopyJump:true })
+  setupAttribution()
   map.createPane('sampleFocus').style.zIndex = '625' // 高于Top5标记，低于提示和弹窗。
   layerGroup = L.layerGroup().addTo(map)
   selectionGroup = L.layerGroup().addTo(map)

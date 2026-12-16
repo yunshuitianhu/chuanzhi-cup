@@ -8,13 +8,14 @@
  * 演示与文档中不得把"潮汐模拟"作为宣传点。
  * 参数默认取 `tidal_amplitude_m = 0`（恒定流），要跑潮汐需用户显式开启。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { inject, computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { toastErr, toastOk } from '../composables/useToast'
 import Panel from '../components/Panel.vue'
 import EChart from '../components/EChart.vue'
+import { chartLabelSize } from '../utils/textSize'
 import PollutionPlayback from '../components/PollutionPlayback.vue'
 import NumericalResolution from '../components/NumericalResolution.vue'
 import CruiseAlignment from '../components/CruiseAlignment.vue'
@@ -23,6 +24,9 @@ import ContextSourceFocus from '../components/ContextSourceFocus.vue'
 import { GEOMETRY_KEYS, POLLUTION_KEYS, restoreRiverWorkspace } from '../utils/projectRestore'
 import { riverStepForHash } from '../utils/riverHash'
 
+// EChart 提供响应式字号（chartTextSize）：标准 16、大字 18；统一切换后图内刻度/图例/提示同步变化。
+const chartTextSize = inject('chartTextSize', null)
+const chartFont = computed(() => chartLabelSize(chartTextSize?.value))
 const store = useSessionStore()
 const route = useRoute()
 const modelSteps = [
@@ -394,7 +398,7 @@ const pollutionCompare = computed(() => {
     grid: { left: 6, right: 80, top: 20, bottom: 28, containLabel: true },
     tooltip: {
       backgroundColor: 'rgba(20,30,40,.95)', borderColor: '#2a3947',
-      textStyle: { color: '#e8eef5', fontSize: 18 },
+      textStyle: { color: '#e8eef5', fontSize: chartFont.value },
     },
     xAxis: {
       type: 'value', splitNumber:3, axisLabel: { color: '#94a7b8' },
@@ -403,7 +407,7 @@ const pollutionCompare = computed(() => {
     yAxis: {
       type: 'category',
       data: [`相对标准限值 (${std['基准_mgL']} mg/L)`, `相对监测基线 (${base['基准_mgL']} mg/L)`],
-      axisLabel: { color: '#94a7b8', fontSize: 18, width:110, overflow:'break', lineHeight:19 },
+      axisLabel: { color: '#94a7b8', fontSize: chartFont.value, width:110, overflow:'break', lineHeight:Math.round(chartFont.value*1.15) },
       axisLine: { lineStyle: { color: '#2a3947' } },
     },
     series: [{
@@ -412,7 +416,7 @@ const pollutionCompare = computed(() => {
         { value: std['断面数'] ?? 0, itemStyle: { color: '#ff4d6d' } },
         { value: base['断面数'] ?? 0, itemStyle: { color: '#2ea3f2' } },
       ],
-      label: { show: true, position: 'right', color: '#e8eef5', fontSize: 18,
+      label: { show: true, position: 'right', color: '#e8eef5', fontSize: chartFont.value,
                formatter: '{c} 个水质节点' },
     }],
   }

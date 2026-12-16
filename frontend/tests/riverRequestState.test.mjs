@@ -12,7 +12,8 @@ const fixtureURL='data:text/javascript,'+encodeURIComponent('export const api=gl
 const code=compiled.content.replace(/from ['"]([^'"]+)['"]/g,(_match,source)=>{
   const target=source==='vue'||source==='vue-router'?import.meta.resolve(source):source==='../utils/projectRestore'
     ?new URL('../src/utils/projectRestore.js',import.meta.url).href
-    :source==='../utils/riverHash'?new URL('../src/utils/riverHash.js',import.meta.url).href:fixtureURL
+    :source==='../utils/riverHash'?new URL('../src/utils/riverHash.js',import.meta.url).href
+    :source==='../utils/textSize'?new URL('../src/utils/textSize.js',import.meta.url).href:fixtureURL
   return `from ${JSON.stringify(target)}`
 })
 const renderer=createRenderer({createElement:tag=>({tag,children:[]}),createText:text=>({text}),createComment:text=>({text}),

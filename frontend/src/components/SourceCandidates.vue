@@ -132,7 +132,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
     <template v-if="result">
       <AskContext v-if="result.scope?.warning && result.scope?.candidate_input_digest" :selector="{kind:'source_review',stage:'candidates',sample_id:result.scope.warning.sample_id,candidate_input_digest:result.scope.candidate_input_digest}" :disabled="loading" label="带入 AI 复核" />
       <div class="result-head">
-        <p><strong>{{result.warning.label}}</strong> · {{result.warning.time || '时间未提供'}} · {{result.warning.grade || '预警'}} · 原始综合指数 {{fmt(result.warning.nemerow_raw)}}</p>
+        <p><strong>{{result.warning.label}}</strong> · {{result.warning.time || '时间未提供'}} · {{result.warning.grade || '预警'}} · 原始综合污染指数（无量纲，不是浓度） {{fmt(result.warning.nemerow_raw)}}</p>
         <p v-if="result.warning.coord">WGS84 {{coords(result.warning.coord)}} · 氨氮 {{fmt(result.warning.values.ammonia_nitrogen)}} mg/L · 溶解氧 {{fmt(result.warning.values.dissolved_oxygen)}} mg/L</p>
         <p v-else class="warning">所选预警点无有效原始 GPS，不能投影到参考线。</p>
         <p v-if="result.synthetic_notice" class="synthetic-badge" role="note">{{result.synthetic_notice}}</p>
@@ -142,7 +142,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         <p v-if="!result.reference.sample_time_declared" class="warning">{{result.reference.sample_time_notice}}</p>
       </div>
       <section v-if="result.missing.length" class="missing" aria-label="缺参与补资料动作">
-        <h4>缺参 / 补资料动作</h4>
+        <h4>还需补充的资料（待办）</h4>
         <ul>
           <li v-for="item in result.missing" :key="item.code" :class="{blocking:item.blocking}">
             <strong>{{item.title}}</strong>：{{item.detail}}
@@ -163,10 +163,10 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
           <p>来源：{{candidate.source}} · 数据日期：{{candidate.data_date || '未提供'}} · 坐标系：{{candidate.coordinate_system}}</p>
           <p v-if="candidate.original_coordinates">原始坐标 [{{coords(candidate.original_coordinates)}}]<template v-if="candidate.coordinates_wgs84"> → WGS84 [{{coords(candidate.coordinates_wgs84)}}]</template></p>
           <p v-if="candidate.coordinate_conversion?.note" class="hint">{{candidate.coordinate_conversion.note}}</p>
-          <p>桩号换算：{{candidate.chainage_conversion.value_m!==null ? fmt(candidate.chainage_conversion.value_m)+' m（参考线换算，待核实）' : '待核实'}}。{{candidate.chainage_conversion.notice}}</p>
-          <p>同河段：{{sameReachLabel(candidate.same_reach.status)}} — {{candidate.same_reach.reasons.join('；')}}</p>
-          <p>方向：{{statusLabel(candidate.direction.status)}} — {{candidate.direction.basis}}</p>
-          <p>时间可达性：{{timeLabel(candidate.time_reachability.status)}}<template v-if="candidate.time_reachability.minimum_travel_min!==null">（最短输移约 {{fmt(candidate.time_reachability.minimum_travel_min)}} min）</template> — {{candidate.time_reachability.basis}}</p>
+          <p>沿参考线位置（m）：{{candidate.chainage_conversion.value_m!==null ? fmt(candidate.chainage_conversion.value_m)+' m（参考线换算，待核实）' : '待核实'}}。{{candidate.chainage_conversion.notice}}</p>
+          <p>是否同一河段：{{sameReachLabel(candidate.same_reach.status)}} — {{candidate.same_reach.reasons.join('；')}}</p>
+          <p>位置与流向是否相容：{{statusLabel(candidate.direction.status)}} — {{candidate.direction.basis}}</p>
+          <p>时间上能否到达预警点：{{timeLabel(candidate.time_reachability.status)}}<template v-if="candidate.time_reachability.minimum_travel_min!==null">（最短输移约 {{fmt(candidate.time_reachability.minimum_travel_min)}} min）</template> — {{candidate.time_reachability.basis}}</p>
           <p v-if="candidate.failed_reasons.length" class="warning">未通过/排除原因：{{candidate.failed_reasons.join('；')}}</p>
           <p v-if="candidate.unknowns.length">未知 / 待核实：{{candidate.unknowns.join('；')}}</p>
           <details><summary>候选依据（{{candidate.basis.length}}）</summary><ul><li v-for="(line,index) in candidate.basis" :key="index">{{line}}</li></ul></details>
@@ -178,7 +178,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         </article>
       </section>
       <section v-if="result.leads.length" class="leads" aria-label="资料线索">
-        <h4>资料线索（{{result.leads.length}}，不作为候选、不换算桩号）</h4>
+        <h4>资料线索（{{result.leads.length}}，不作为候选、不换算位置）</h4>
         <ul>
           <li v-for="lead in result.leads" :key="lead.candidate_id">
             <strong>{{lead.name}}</strong>
@@ -190,7 +190,7 @@ onBeforeUnmount(()=>{disposed=true;requestToken++;controller?.abort()})
         </ul>
       </section>
       <SourceComparison v-if="result" :key="[result.scope?.data_version,result.scope?.warning?.sample_id,result.scope?.candidate_input_digest,result.scope?.alignment_fingerprint].join(':')" :preview="result" :candidates-csv="resultCsv" />
-      <details class="boundary"><summary>阶段A数据边界与说明</summary><ul><li v-for="(line,index) in result.notices" :key="index">{{line}}</li></ul></details>
+      <details class="boundary"><summary>数据边界与说明（哪些能算、哪些不能算）</summary><ul><li v-for="(line,index) in result.notices" :key="index">{{line}}</li></ul></details>
     </template>
   </section>
 </template>

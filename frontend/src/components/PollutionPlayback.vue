@@ -1,10 +1,11 @@
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { numberText } from '../utils/mapInteraction'
 import { playbackClock } from '../utils/playback'
 import EChart from './EChart.vue'
+import { chartLabelSize } from '../utils/textSize'
 import SimulationSchematic from './SimulationSchematic.vue'
 import PlaybackReference from './PlaybackReference.vue'
 import { peakTrailFrame } from '../utils/simulationTrail'
@@ -15,6 +16,8 @@ const store=useSessionStore()
 const result=ref(null), constituent=ref('ammonia'), busy=ref(false), error=ref('')
 const frame=ref(0), playing=ref(false), speed=ref(1), showMap=ref(true)
 let disposed=false, controller=null, version=0
+const chartTextSize = inject('chartTextSize', null)
+const chartFont = computed(() => chartLabelSize(chartTextSize?.value))
 const currentTime=computed(()=>result.value?.times[frame.value] ?? 0)
 const currentValues=computed(()=>result.value?.concentrations[frame.value] || [])
 const framePeak=computed(()=>currentValues.value.length ? Math.max(...currentValues.value) : null)
@@ -61,7 +64,7 @@ const option=computed(()=>{
     animation:false,
     grid:{left:56,right:30,top:38,bottom:45},
     tooltip:{trigger:'axis',valueFormatter:v=>`${numberText(v)} mg/L`},
-    title:{text:`${d.label}沿程浓度 · T+${numberText(currentTime.value)} h`,textStyle:{color:'#dae7f3',fontSize: 16},left:12},
+    title:{text:`${d.label}沿程浓度 · T+${numberText(currentTime.value)} h`,textStyle:{color:'#dae7f3',fontSize: chartFont.value},left:12},
     xAxis:{type:'value',name:'桩号 m',nameLocation:'middle',nameGap:28,axisLabel:{color:'#95abbe'},splitLine:{lineStyle:{color:'#263848'}}},
     yAxis:{type:'value',name:'mg/L',min:0,max:Math.max(d.color_scale.max,d.limit ?? 0)*1.1 || 1,
       axisLabel:{color:'#95abbe'},splitLine:{lineStyle:{color:'#263848'}}},

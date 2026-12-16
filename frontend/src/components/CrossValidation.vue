@@ -5,14 +5,18 @@
  * 对应 app.py 的 cross_validation.png 与 correlation_heatmap.png，
  * 改为 ECharts 热力图 + 一致性指标卡片。
  */
-import { computed, ref, watch } from 'vue'
+import { inject, computed, ref, watch } from 'vue'
 import { useSessionStore } from '../stores/session'
 import EChart from './EChart.vue'
+import { chartLabelSize } from '../utils/textSize'
 import FrameEvents from './FrameEvents.vue'
 import VideoQuality from './VideoQuality.vue'
 import { toastErr, toastOk } from '../composables/useToast'
 
 defineProps({focusFrameId:{type:Number,default:null},focusVideoRevision:{type:String,default:null}})
+// EChart 提供响应式字号（chartTextSize）：标准 16、大字 18；统一切换后图内刻度/图例/提示同步变化。
+const chartTextSize = inject('chartTextSize', null)
+const chartFont = computed(() => chartLabelSize(chartTextSize?.value))
 const store = useSessionStore()
 const offset = ref(0)
 const windowSec = ref(30)
@@ -55,7 +59,7 @@ const heatOption = computed(() => {
     grid: { left: 108, right: 76, top: 16, bottom: 46 },
     tooltip: {
       backgroundColor: 'rgba(20,30,40,.95)', borderColor: '#2a3947',
-      textStyle: { color: '#e8eef5', fontSize: 18 },
+      textStyle: { color: '#e8eef5', fontSize: chartFont.value },
       formatter: (p) => {
         const c = corr.find(
           (x) => x.视频指标 === vLabels[p.value[1]] && x.传感器指标 === sLabels[p.value[0]],
@@ -66,23 +70,23 @@ const heatOption = computed(() => {
     },
     xAxis: {
       type: 'category', data: sLabels, splitArea: { show: true },
-      axisLabel: { color: '#94a7b8', fontSize: 18 },
+      axisLabel: { color: '#94a7b8', fontSize: chartFont.value },
       axisLine: { lineStyle: { color: '#2a3947' } },
     },
     yAxis: {
       type: 'category', data: vLabels, splitArea: { show: true },
-      axisLabel: { color: '#94a7b8', fontSize: 18 },
+      axisLabel: { color: '#94a7b8', fontSize: chartFont.value },
       axisLine: { lineStyle: { color: '#2a3947' } },
     },
     visualMap: {
       min: -1, max: 1, calculable: true, orient: 'vertical', right: 8, top: 'center',
-      textStyle: { color: '#94a7b8', fontSize: 18 },
+      textStyle: { color: '#94a7b8', fontSize: chartFont.value },
       inRange: { color: ['#2ea3f2', '#17212b', '#ff4d6d'] },
     },
     series: [{
       type: 'heatmap', data,
       label: {
-        show: true, fontSize: 18,
+        show: true, fontSize: chartFont.value,
         formatter: (p) => Number(p.value[2]).toFixed(2),
         color: '#e8eef5',
       },

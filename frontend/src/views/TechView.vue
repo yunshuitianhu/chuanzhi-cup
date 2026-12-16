@@ -33,8 +33,8 @@ const toolEntries = [
   { id: 'black-spot-detect', title: '黑臭筛查', description: '筛查走航记录中的异常点和热点' },
   { id: 'multi-source-trace', title: '多源溯源排查', description: '按位置查询周边潜在排查线索' },
   { id: 'rag-search', title: '治理案例检索', description: '搜索治理资料并查看相关原文' },
-  { id: 'water-quality-grid', title: '水质正演模型', description: '查看水动力、扩散和网格验证结果' },
-  { id: 'single-source-validation', title: '单源反演验证', description: '查看受控算例及源头判断条件' },
+  { id: 'water-quality-grid', title: '水质正向试算验证', description: '给定条件推算浓度变化，查看水动力、扩散和网格验证结果' },
+  { id: 'single-source-validation', title: '单源反推验证', description: '由观测反推源位与负荷，查看受控算例及通过/拒绝条件' },
   { id: 'river-document', title: '河道分析文档导出', description: '将本次模型的参数与结果导出为 Word 文档' },
   { id: 'data-overview', title: '数据统计概览', description: '查看当前监测指标的均值和极值' },
 ]
@@ -127,7 +127,7 @@ async function runBlackSpots() {
       </section>
 
       <section v-else-if="activeTool.id === 'single-source-validation'" class="block">
-        <div class="block-head"><h2 class="bt">受控单源反演与拒绝机制</h2><span class="scope-tag">离线受控验证</span></div>
+        <div class="block-head"><h2 class="bt">受控单源反推与拒绝机制</h2><span class="scope-tag">离线受控验证</span></div>
         <InverseValidationTech />
       </section>
 

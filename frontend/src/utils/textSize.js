@@ -22,38 +22,14 @@ export function applyTextSize(value, { doc = globalThis.document, storage = glob
   return mode
 }
 
+// 图表字号令牌：标准 16px、大字 18px；图表配置里显式写死的刻度/图例字号统一用这两个函数，
+// 大字模式切换时 EChart 会重新计算 option（并同步根 textStyle），不再有“大字图仍是标准字号”的图表。
 export function chartFontSize(mode) {
   return normalizeTextSize(mode) === 'large' ? 18 : 16
 }
 
-let echartsLib
-function defaultInstances() {
-  return (echartsLib || []).slice()
+/** @param {string} [mode] */
+export function chartLabelSize(mode) {
+  return chartFontSize(mode)
 }
 
-export function collectCharts(mode) {
-  const size = chartFontSize(mode)
-  applyChartFontSize(defaultInstances(), size)
-}
-
-export function applyChartFontSize(instances, size) {
-  for (const inst of instances || []) {
-    if (!inst || typeof inst.setOption !== 'function') continue
-    const old = inst._textSize
-    if (old === size) continue
-    inst._textSize = size
-    try {
-      // ECharts 中未显式设置 fontSize 的刻度/图例/提示会继承根 textStyle。
-      inst.setOption({ textStyle: { fontSize: size } })
-    } catch { /* 图表更新失败不影响页面；下次完整渲染仍按新字号生成。 */ }
-  }
-  return size
-}
-
-// EChart.vue 在实例初始化/合并后登记实例，供全局切换时统一刷新字体。
-export function registerCharts(client, instances) {
-  if (client && instances) { echartsLib = instances; return }
-  const known = echartsLib || []
-  if (!known.includes(client)) known.push(client)
-  echartsLib = known
-}

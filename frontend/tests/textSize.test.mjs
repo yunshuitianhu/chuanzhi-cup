@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  TEXT_SIZE_KEY, applyChartFontSize, applyTextSize, chartFontSize, normalizeTextSize, readTextSize, textSizeLabel,
+  TEXT_SIZE_KEY, applyTextSize, chartFontSize, chartLabelSize, normalizeTextSize, readTextSize, textSizeLabel,
 } from '../src/utils/textSize.js'
 import { readFileSync } from 'node:fs'
 
@@ -29,17 +29,18 @@ test('大字模式偏好读写失败不抛错', () => {
   assert.equal(applyTextSize('large', { doc: { documentElement: null }, storage: broken }), 'large')
 })
 
-test('图表字号随模式变化，且不重复写入相同字号', () => {
+test('图表字号令牌：标准 16、大字 18，图内显式刻度/图例字号跟随令牌', () => {
   assert.equal(chartFontSize('standard'), 16)
   assert.equal(chartFontSize('large'), 18)
-  const calls = []
-  const inst = { setOption: o => calls.push(o) }
-  applyChartFontSize([inst, null], 18)
-  applyChartFontSize([inst], 18)
-  applyChartFontSize([inst], 16)
-  assert.deepEqual(calls, [{ textStyle: { fontSize: 18 } }, { textStyle: { fontSize: 16 } }])
-  const bad = { setOption() { throw new Error('disposed') } }
-  assert.doesNotThrow(() => applyChartFontSize([bad], 18))
+  assert.equal(chartLabelSize(undefined), 16)
+  assert.equal(chartLabelSize('large'), 18)
+  for (const file of ['views/ChartsView.vue', 'components/CrossValidation.vue', 'views/RiverView.vue', 'components/BlackSpotResult.vue', 'components/PollutionPlayback.vue']) {
+    const src = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /fontSize:\s*(16|18)\b/, file)
+    assert.match(src, /fontSize: chartFont\.value/, file)
+  }
+  const util = readFileSync(new URL('../src/utils/textSize.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(util, /registerCharts|applyChartFontSize|collectCharts/)
 })
 
 test('样式表定义大字模式变量且正文不缩小', () => {

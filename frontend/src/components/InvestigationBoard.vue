@@ -108,7 +108,17 @@ onBeforeUnmount(()=>{version++})
           <summary>阶段C模型复测建议来源快照（非监测规范要求）</summary>
           <p>来源：{{board.items.find(item=>item.id===selected).origin_label}} · 对照/快照状态：{{board.items.find(item=>item.id===selected).retest_evidence_status==='current'?'对照仍匹配':'原对照已变化或不可用；证据快照保留供追溯，需重新复核'}}</p>
           <p>模型建议不是监测规范要求、不是法定或执法依据；保存/编辑不会改写该来源快照。</p>
-          <pre>{{JSON.stringify({
+          <dl class="kv">
+            <dt>快照版本</dt><dd>{{board.items.find(item=>item.id===selected).origin.retest_evidence.version}}</dd>
+            <dt>对照编号</dt><dd class="mono">{{board.items.find(item=>item.id===selected).origin.retest_evidence.comparison_id}}</dd>
+            <dt>情景编号</dt><dd class="mono">{{board.items.find(item=>item.id===selected).origin.retest_evidence.hypothesis_id}}</dd>
+            <dt>草稿摘要</dt><dd class="mono">{{board.items.find(item=>item.id===selected).origin.retest_evidence.draft_hash}}</dd>
+            <dt>快照摘要</dt><dd class="mono">{{board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot_digest}}</dd>
+            <dt>对照结论</dt><dd>{{board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.comparison_summary || '—'}}</dd>
+            <dt>情景说明</dt><dd>{{board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.hypothesis?.display_label || '—'}}</dd>
+            <dt>适用边界</dt><dd>{{board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.hypothesis?.boundary || '—'}}</dd>
+          </dl>
+          <details><summary>核对原始校验值（JSON）</summary><pre>{{JSON.stringify({
             version: board.items.find(item=>item.id===selected).origin.retest_evidence.version,
             comparison_id: board.items.find(item=>item.id===selected).origin.retest_evidence.comparison_id,
             hypothesis_id: board.items.find(item=>item.id===selected).origin.retest_evidence.hypothesis_id,
@@ -117,12 +127,12 @@ onBeforeUnmount(()=>{version++})
             summary: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.comparison_summary,
             hypothesis: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.hypothesis?.display_label,
             boundary: board.items.find(item=>item.id===selected).origin.retest_evidence.snapshot?.hypothesis?.boundary
-          },null,2)}}</pre>
+          },null,2)}}</pre></details>
         </details>
         <details v-if="selected && board?.items.find(item=>item.id===selected)?.origin.analysis_card">
           <summary>AI 建议与确认来源</summary>
           <p>建议经用户确认后加入；来源标记不表示事实已核验，后续修改可在历史中查看。</p>
-          <pre>{{JSON.stringify(board.items.find(item=>item.id===selected).origin.analysis_card,null,2)}}</pre>
+          <details><summary>核对原始校验值（JSON）</summary><pre>{{JSON.stringify(board.items.find(item=>item.id===selected).origin.analysis_card,null,2)}}</pre></details>
         </details>
         <h3>复测计划与实际记录</h3>
         <label>复测位置说明<input v-model="draft.retest.location" maxlength="300" placeholder="候选位置和上下游对照位置" /></label>
@@ -144,6 +154,6 @@ onBeforeUnmount(()=>{version++})
 </template>
 
 <style scoped>
-.investigation-board{font-size: var(--font-body);line-height:1.7;scroll-margin-top:90px}.scope,.notice,small{color:var(--c-sub)}.error{color:#ffba8c}.actions,.checks{display:flex;flex-wrap:wrap;gap:8px}.task-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin:14px 0}.task-list button{text-align:left;display:flex;flex-direction:column}.selected{outline:1px solid var(--c-accent)}
+.investigation-board{font-size: var(--font-body);line-height:1.7;scroll-margin-top:90px}.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:8px 0}.kv dt{color:var(--c-sub)}.kv dd{margin:0;color:var(--c-ink)}.mono{overflow-wrap:anywhere}.scope,.notice,small{color:var(--c-sub)}.error{color:#ffba8c}.actions,.checks{display:flex;flex-wrap:wrap;gap:8px}.task-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin:14px 0}.task-list button{text-align:left;display:flex;flex-direction:column}.selected{outline:1px solid var(--c-accent)}
 fieldset{border:0;padding:0;min-width:0}label{display:flex;flex-direction:column;gap:4px;margin:8px 0;color:var(--c-sub)}input,textarea,select{background:var(--c-bg);color:var(--c-ink);border:1px solid var(--c-border);border-radius:6px;padding:8px;font:inherit;min-width:0;max-width:100%;box-sizing:border-box}textarea{resize:vertical}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.checks label,.ack{flex-direction:row;align-items:center}button{font:inherit;padding:7px 12px;border:1px solid var(--c-border);border-radius:7px;background:var(--c-surface-2);color:var(--c-ink);cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:var(--c-accent);color:#06121c;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;background:var(--c-bg);padding:10px}h3{font-size: var(--font-body);margin-top:18px}@media(max-width:650px){.two{grid-template-columns:1fr}}
 </style>

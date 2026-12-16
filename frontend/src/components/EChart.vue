@@ -8,7 +8,7 @@
  *   2. **组件卸载必须 dispose** —— 否则切换路由会累积实例与事件监听。
  *   3. **option 更新要走 setOption 而不是重建实例** —— 重建会丢动画与交互状态。
  */
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { BarChart, LineChart, ScatterChart, HeatmapChart } from 'echarts/charts'
 import {
@@ -17,7 +17,7 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { frameScheduler } from '../utils/frameScheduler'
-import { chartFontSize, readTextSize, registerCharts, TEXT_SIZE_EVENT } from '../utils/textSize'
+import { chartFontSize, readTextSize, TEXT_SIZE_EVENT } from '../utils/textSize'
 
 echarts.use([
   BarChart, LineChart, ScatterChart, HeatmapChart,
@@ -36,17 +36,18 @@ const el = ref(null)
 const chart = shallowRef(null)   // shallowRef：ECharts 实例不需要深层响应式
 let ro = null
 let observer = null, frames = null, visible = false, dirty = true
+// textSize 是响应式的：option 里用 chartLabelSize(textSize) 的刻度字号会随大字模式重算，EChart 重新 setOption。
 let textSize = readTextSize()
+const textSizeState = ref(textSize)
+provide('chartTextSize', textSizeState)
 function baseOption() { return { backgroundColor: 'transparent', textStyle: { fontSize: chartFontSize(textSize) } } }
-function onTextSizeChange() { textSize = readTextSize(); dirty = true; frames?.schedule() }
+function onTextSizeChange() { textSize = readTextSize(); textSizeState.value = textSize; dirty = true; frames?.schedule() }
 
 function ensure() {
   if (!visible || chart.value || !el.value) return
   if (el.value.clientWidth === 0 || el.value.clientHeight === 0) return  // 尺寸未就绪
   chart.value = echarts.init(el.value, 'dark', { renderer: 'canvas' })
   chart.value.on('datazoom', event=>emit('rangeSelected',event))
-  chart.value._textSize = chartFontSize(textSize)
-  registerCharts(chart.value)
   chart.value.setOption({...baseOption(),...props.option})
   dirty = false
   if (props.loading) chart.value.showLoading('default', { text: '加载中', color:'#7cd4eb',textColor:'#adc0cd',maskColor:'rgba(12,21,32,.85)' })
@@ -57,7 +58,7 @@ onMounted(() => {
   frames = frameScheduler(() => {
     if (!visible) return
     ensure()
-    if (chart.value && dirty) { chart.value.setOption({...baseOption(),...props.option}, true); chart.value._textSize = chartFontSize(textSize); dirty=false }
+    if (chart.value && dirty) { chart.value.setOption({...baseOption(),...props.option}, true); dirty=false }
     chart.value?.resize()
     if (props.loading) chart.value?.showLoading('default', { text:'处理中', color:'#7cd4eb',textColor:'#adc0cd',maskColor:'rgba(12,21,32,.85)' })
     else chart.value?.hideLoading()

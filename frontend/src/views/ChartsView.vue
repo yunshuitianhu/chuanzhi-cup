@@ -5,10 +5,11 @@
  * 与原版的本质区别：原版是把 matplotlib 生成的 PNG 贴上来，
  * 这里全部由 ECharts 在前端渲染 —— 可缩放、可悬浮读数、可切换图例。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { inject, computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import EChart from '../components/EChart.vue'
+import { chartLabelSize } from '../utils/textSize'
 import Panel from '../components/Panel.vue'
 import TraceMap from '../components/TraceMap.vue'
 import EvidenceFocus from '../components/EvidenceFocus.vue'
@@ -20,6 +21,9 @@ import AskContext from '../components/AskContext.vue'
 import ContextSourceFocus from '../components/ContextSourceFocus.vue'
 import {timeRangeFromZoom} from '../utils/questionContextSelection'
 
+// EChart 提供响应式字号（chartTextSize）：标准 16、大字 18；统一切换后图内刻度/图例/提示同步变化。
+const chartTextSize = inject('chartTextSize', null)
+const chartFont = computed(() => chartLabelSize(chartTextSize?.value ?? document.documentElement?.dataset?.textSize))
 const store = useSessionStore()
 const ts = ref(null)          // time-series 数据
 const loading = ref(false)
@@ -134,24 +138,24 @@ function panelOption(key) {
       trigger: 'axis',
       axisPointer: { type: 'cross', lineStyle: { color: '#3a5163' } },
       backgroundColor: 'rgba(20,30,40,.95)',
-      borderColor: '#2a3947', textStyle: { color: '#e8eef5', fontSize: 18 },
+      borderColor: '#2a3947', textStyle: { color: '#e8eef5', fontSize: chartFont.value },
       valueFormatter: (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(2)),
     },
     legend: {
       top: 0, right: 0, itemWidth: 12, itemHeight: 8,
-      textStyle: { color: '#94a7b8', fontSize: 18 },
+      textStyle: { color: '#94a7b8', fontSize: chartFont.value },
     },
     xAxis: {
       type: 'time',
       axisLine: { lineStyle: { color: '#2a3947' } },
-      axisLabel: { color: '#94a7b8', fontSize: 18, hideOverlap: true },
+      axisLabel: { color: '#94a7b8', fontSize: chartFont.value, hideOverlap: true },
       splitLine: { show: false },
     },
     yAxis: {
       type: 'value',
       name: p.unit || '',
-      nameTextStyle: { color: '#94a7b8', fontSize: 18 },
-      axisLabel: { color: '#94a7b8', fontSize: 18 },
+      nameTextStyle: { color: '#94a7b8', fontSize: chartFont.value },
+      axisLabel: { color: '#94a7b8', fontSize: chartFont.value },
       splitLine: { lineStyle: { color: '#1e2a36' } },
       scale: true,
     },
