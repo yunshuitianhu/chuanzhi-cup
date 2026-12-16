@@ -55,7 +55,7 @@ const stepState = computed(()=>({
 }))
 const parameterStepLabel = computed(() => store.status.has_data ? STEP_LABEL[stepState.value.init] : '需载入走航数据')
 
-const form = ref({
+const defaultForm = {
   n_cross_sections: 50,
   mannings_n: 0.03,
   river_name: '自定义河段', length_m: 1000, width_avg_m: 30, depth_avg_m: 2,
@@ -72,7 +72,8 @@ const form = ref({
   chainage_m: 500,
   pollutant_type: 'ammonia',
   wq_refinement: 4,
-})
+}
+const form = ref({ ...defaultForm })
 
 async function focusHashTarget() {
   if (route.hash !== '#river-alignment') return
@@ -86,14 +87,22 @@ let hydrating = false
 let disposed = false
 let requestVersion = 0
 let paramsRequest = 0
+let hydrateRequest = 0
+let lastHydratedKey = ''
+let hydratePendingKey = ''
 const geometryKeys = [...GEOMETRY_KEYS, 'n_cross_sections']
 const hydroKeys = [...geometryKeys, 'upstream_flow_m3s','high_water_mean_m','duration_h','tidal_amplitude_m']
 const pollutionKeys = [...hydroKeys, ...POLLUTION_KEYS, 'wq_refinement']
+function currentWorkspaceKey() {
+  return JSON.stringify([store.workspaceRevision, store.projectState.current?.id ?? null])
+}
 function captureRequest(keys) {
   const ticket = ++requestVersion, revision = store.status.analysis_revision, workspace = store.workspaceRevision
+  const project = store.projectState.current?.id ?? null
   const snapshot = JSON.stringify(keys.map(k => form.value[k]))
   const current = () => !disposed && ticket === requestVersion && revision === store.status.analysis_revision
-    && workspace === store.workspaceRevision && !store.switchingProject
+    && workspace === store.workspaceRevision && project === (store.projectState.current?.id ?? null)
+    && !store.switchingProject
   return { current, matches: () => current() && snapshot === JSON.stringify(keys.map(k => form.value[k])) }
 }
 /** 模型动作会让后端撤销旧报告并推进 results_revision；成功后就地同步工作台。 */
@@ -104,37 +113,95 @@ async function refreshModelStatus() {
     toastErr(`模型结果已完成，但工作台状态同步失败：${e.message}。请刷新页面核对报告与版本。`)
   }
 }
-onMounted(() => { focusHashTarget() })
-watch(() => route.hash, () => focusHashTarget(), { flush: 'post' })
-onBeforeUnmount(() => { disposed = true })
-onMounted(async () => {
-  const workspaceRevision = store.workspaceRevision
+async function hydrateWorkspace({ fetch = false } = {}) {
+  const ticket = ++hydrateRequest
+  ++requestVersion
+  ++paramsRequest
+  let workspace = store.workspaceRevision
+  let project = store.projectState.current?.id ?? null
   hydrating = true
-  try {
-    const saved = await api.projects()
-    if (disposed || workspaceRevision !== store.workspaceRevision || store.switchingProject) return
-    store.projectState = saved
-    const restored = restoreRiverWorkspace(store.projectState,store.riverForm,form.value)
-    Object.assign(form.value,restored.form)
-    await nextTick()
-    if (disposed) return
-    initResult.value = restored.init
-    hydroResult.value = restored.hydro
-    pollutionResult.value = restored.pollution
-    store.riverForm = { ...form.value }
-    // 已配置项目优先恢复用户参数，避免自动建议覆盖另一条河流的设置。
-    if (!store.projectState.model?.initialized && !Object.keys(store.projectState.river_ui?.form || {}).length && store.status.has_data) await detectParams()
-  } catch (e) { toastErr(`项目参数恢复失败：${e.message}`) }
-  finally { hydrating = false }
-})
-watch(form, () => { store.riverForm = { ...form.value } }, { deep:true })
-watch(() => store.status.analysis_revision, () => {
   params.value = null
   paramsNotice.value = ''
   initResult.value = null
   hydroResult.value = null
   pollutionResult.value = null
   busy.value = ''
+  failedStep.value = ''
+  changedNotice.value = ''
+  runNotice.value = ''
+  alignmentRevision.value = 0
+  const stillCurrent = () => !disposed && ticket === hydrateRequest
+    && workspace === store.workspaceRevision && project === (store.projectState.current?.id ?? null)
+    && !store.switchingProject
+  try {
+    let saved = store.projectState
+    if (fetch) {
+      const fetched = await api.projects()
+      if (disposed || ticket !== hydrateRequest || workspace !== store.workspaceRevision || store.switchingProject) return
+      saved = fetched
+      project = saved.current?.id ?? null
+      store.projectState = saved
+    }
+    if (!stillCurrent()) return
+    const draft = store.riverForm ?? saved.river_ui?.form ?? null
+    const restored = restoreRiverWorkspace(saved, draft, defaultForm)
+    Object.assign(form.value, restored.form)
+    await nextTick()
+    if (!stillCurrent()) return
+    initResult.value = restored.init
+    hydroResult.value = restored.hydro
+    pollutionResult.value = restored.pollution
+    store.riverForm = { ...form.value }
+    lastHydratedKey = JSON.stringify([workspace, project])
+    // 已配置项目优先恢复用户参数，避免自动建议覆盖另一条河流的设置。
+    if (!saved.model?.initialized && !Object.keys(saved.river_ui?.form || {}).length && store.status.has_data) {
+      await detectParams()
+      if (!stillCurrent()) return
+      store.riverForm = { ...form.value }
+    }
+  } catch (e) {
+    if (!disposed && ticket === hydrateRequest) toastErr(`项目参数恢复失败：${e.message}`)
+  } finally {
+    if (ticket === hydrateRequest) {
+      hydrating = false
+      const pending = hydratePendingKey
+      hydratePendingKey = ''
+      if (pending && pending === currentWorkspaceKey() && pending !== lastHydratedKey
+          && !store.switchingProject && !disposed) {
+        hydrateWorkspace()
+      }
+    }
+  }
+}
+function maybeHydrate() {
+  if (disposed || store.switchingProject) return
+  const key = currentWorkspaceKey()
+  if (key === lastHydratedKey) return
+  if (hydrating) { hydratePendingKey = key; return }
+  hydrateWorkspace()
+}
+onMounted(() => { focusHashTarget() })
+watch(() => route.hash, () => focusHashTarget(), { flush: 'post' })
+onBeforeUnmount(() => { disposed = true })
+onMounted(() => { hydrateWorkspace({ fetch: true }) })
+watch(() => [store.workspaceRevision, store.projectState.current?.id ?? null, store.switchingProject], maybeHydrate)
+watch(form, () => {
+  if (hydrating || store.switchingProject) return
+  store.riverForm = { ...form.value }
+}, { deep:true })
+watch(() => store.status.analysis_revision, () => {
+  if (hydrating || store.switchingProject || currentWorkspaceKey() !== lastHydratedKey) return
+  ++requestVersion
+  params.value = null
+  paramsNotice.value = ''
+  initResult.value = null
+  hydroResult.value = null
+  pollutionResult.value = null
+  busy.value = ''
+  failedStep.value = ''
+  changedNotice.value = ''
+  runNotice.value = ''
+  alignmentRevision.value = 0
   store.riverForm = null
   detectParams()
 })
