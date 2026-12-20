@@ -532,6 +532,13 @@ def export_document(session: Session = Depends(get_session)) -> Response:
             "investigations": investigations,
             "project_name": "",
         }
+        # 报告内嵌图数据：锁内有界复制（走航时间序列/轨迹/热点/同版模型网格），锁外绘图；失败不阻断导出
+        try:
+            from ..river_document_figures import extract_figure_data
+            snapshot["figures"] = extract_figure_data(session)
+        except Exception as exc:
+            logger.warning("河道报告绘图快照提取失败，将仅导出无图版：%s", type(exc).__name__)
+            snapshot["figures"] = None
         project_id = session.project_id
     finally:
         session.operation_lock.release()

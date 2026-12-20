@@ -1043,6 +1043,39 @@ class _ReportBuilder:
         paragraph.add_run(text)
         self._table_borders(table, color="C5DDE2", left_color=accent, left_size=24)
 
+    def figure(self, png: bytes, caption: str, *, width_cm: float = 16.4, max_height_cm: float = 14.5) -> None:
+        """内嵌离线图片 + 图注：按原始宽高比缩放，最大宽度 width_cm、最大高度 max_height_cm（不拉伸）；
+        图片段单倍行距且与图注 keep_with_next，图注 keep_together，避免图与解释分离。"""
+        from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+        from docx.shared import Cm, Pt
+
+        width_px, height_px = _PngSize(png)
+        if width_px and height_px:
+            width_pt = width_cm * 72.0 / 2.54
+            height_pt = max_height_cm * 72.0 / 2.54
+            if width_pt * height_px / width_px > height_pt:
+                picture_height = Cm(max_height_cm)
+            else:
+                picture_height = None
+        else:
+            picture_height = None
+        paragraph = self.doc.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        pf = paragraph.paragraph_format
+        pf.keep_with_next = True
+        pf.space_before = Pt(6)
+        pf.space_after = Pt(2)
+        pf.line_spacing = 1.0
+        pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
+        run = paragraph.add_run()
+        if picture_height is not None:
+            run.add_picture(io.BytesIO(png), height=picture_height)
+        else:
+            run.add_picture(io.BytesIO(png), width=Cm(width_cm))
+        cap = self.paragraph("WQ Caption", caption)
+        cap.paragraph_format.space_after = Pt(8)
+        cap.paragraph_format.keep_together = True
+
     def save(self) -> bytes:
         output = io.BytesIO()
         self.doc.save(output)
@@ -1104,6 +1137,16 @@ def _summary_sentence(snapshot: dict, black: dict, pollution: dict, rows_count: 
     return "。".join(parts) + "。"
 
 
+def _PngSize(png: bytes) -> tuple[int, int]:
+    """读取 PNG 宽高（像素）；非 PNG 或读取失败返回 (0, 0)。"""
+    try:
+        if len(png) >= 24 and png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR":
+            return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+    except Exception:
+        pass
+    return 0, 0
+
+
 def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     """原生 Word 报告：先筛查、再情景、后行动；详细参数后置，保留审计依据。"""
     river_ui = _dict(snapshot.get("river_ui"))
@@ -1123,6 +1166,17 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     has_screening = bool(black)
     has_pollution = bool(pollution)
     has_hydro = bool(hydro)
+
+    # 锁外绘图：有界快照数据已由 routers/river.py 锁内复制到 snapshot["figures"]；缺失/过期不造图不重算
+    figure_data = snapshot.get("figures") if isinstance(snapshot.get("figures"), dict) else None
+    rendered_figures: dict = {"figures": [], "skipped": [], "cjk": False}
+    if figure_data is not None:
+        try:
+            from .river_document_figures import render_figures
+            rendered_figures = render_figures(figure_data)
+        except Exception as exc:  # 绘图失败不阻断文档导出
+            rendered_figures = {"figures": [], "skipped": [f"绘图不可用：{type(exc).__name__}"], "cjk": False}
+    figure_by_key = {item["key"]: item for item in rendered_figures.get("figures", [])}
 
     report = _ReportBuilder(now)
     # 首屏：河名标题
@@ -1209,6 +1263,10 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
             ("溶解氧最低", _u(black.get("溶解氧最低(mg/L)"), "mg/L")),
         ]
         report.kv_table([(k, v) for k, v in metric_rows if v != "—"])
+        if "walk" in figure_by_key:
+            item = figure_by_key["walk"]
+            report.body("下图按时间顺序展示走航氨氮、溶解氧原始观测（缺测断开不插值，零值保留），橙色/红色为规则预警点；为展示抽样，不替代上方筛查统计。")
+            report.figure(item["png"], item["caption"])
         clusters = [c for c in _parse_list(black.get("聚类详情")) if isinstance(c, dict)]
         if clusters:
             report.heading("热点（按点位数从多到少）", 2)
@@ -1226,6 +1284,10 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
                 ) for c in ordered[:10]],
             )
             report.body("热点是规则筛查的空间聚类，不是污染源数量；孤立超标点仍保留点级预警。")
+        if "track" in figure_by_key:
+            item = figure_by_key["track"]
+            report.body("下图为走航轨迹与预警/热点分布示意：按时间先后绘制并带行进方向箭头，局部等比例米制投影；不显示经纬度数值，不标企业或排口。")
+            report.figure(item["png"], item["caption"])
         missing = black.get("缺失指标")
         if isinstance(missing, list) and missing:
             report.body("缺失指标：" + "、".join(_text(v) for v in missing) + "；缺失会影响完整黑臭分级，不能把未判定点当作达标。")
@@ -1297,6 +1359,12 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         report.kv_table(simple_cond)
         if tidal:
             report.body("本次结果标记为非恒定/潮汐工况：该求解器存在已确认的连续性方程缺陷（质量不守恒），结果不得作为正式结论。")
+        if "model" in figure_by_key:
+            item = figure_by_key["model"]
+            report.body("下图为当前会话已保存的同版情景模拟结果（氨氮时空浓度与峰值断面过程线），为情景计算、不是实测或实时预报；过期或缺失时不绘制、不重算。")
+            report.figure(item["png"], item["caption"])
+        elif figure_data is not None:
+            report.caption("未绘制模型浓度图：" + ("；".join(rendered_figures.get("skipped") or []) or "缺少同版模型水质结果") + "。")
     else:
         report.body("本次尚未运行水动力或污染事件模拟；筛查结果与治理方向仍可参考，但无模型浓度预测。")
 
@@ -1446,6 +1514,18 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
             if balance_rows:
                 report.table(["组分", "初始 kg", "注入 kg", "流入 kg", "流出 kg", "反应变化 kg", "最终 kg", "残差 kg"], balance_rows)
                 report.caption("质量核算为模型内部守恒检查；残差不为零表示数值误差，不等于现场排放量误差。")
+    if figure_data is not None or rendered_figures.get("figures"):
+        figure_items = [f"{item.get('title')}（{item.get('key')}；PNG {len(item.get('png', b''))} 字节）" for item in rendered_figures.get("figures", [])]
+        figure_notes = list(figure_data.get("notes") or []) if isinstance(figure_data, dict) else []
+        bounded = figure_data.get("bounded") if isinstance(figure_data, dict) else None
+        audit_rows.append(("内嵌图（离线生成，无外部数据/模型调用）", "；".join(figure_items) if figure_items else "未生成任何图"))
+        if bounded:
+            audit_rows.append(("绘图数据上限（锁内复制）", f"走航≤{bounded.get('max_walk_rows')} 行；轨迹≤{bounded.get('max_track_points')} 点；网格≤{bounded.get('max_grid_t')}×{bounded.get('max_grid_x')}；聚类≤{bounded.get('max_clusters')}"))
+        if figure_notes:
+            audit_rows.append(("绘图数据抽样与限制", "；".join(str(n) for n in figure_notes[:6])))
+        skipped = rendered_figures.get("skipped") or []
+        if skipped:
+            audit_rows.append(("未绘制的图及原因（不造图）", "；".join(str(n) for n in skipped[:6])))
     report.kv_table(audit_rows)
     if sample:
         report.kv_table([("示例编号", _text(sample.get("id"))), ("示例版本", _text(sample.get("version")))])
