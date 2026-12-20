@@ -17,8 +17,6 @@ from backend.session import STORE
 class RiverDocumentExportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._env = patch.dict(os.environ, {'WQ_DISABLE_FORMAT_AGENT': '1'})
-        cls._env.start()
         cls._context = TestClient(app)
         cls.client = cls._context.__enter__()
         cls.sid = cls.client.get('/api/session').json()['session_id']
@@ -55,7 +53,6 @@ class RiverDocumentExportTests(unittest.TestCase):
     def tearDownClass(cls):
         STORE.drop(cls.sid)
         cls._context.__exit__(None, None, None)
-        cls._env.stop()
 
     @staticmethod
     def _document_text(content):
@@ -86,22 +83,28 @@ class RiverDocumentExportTests(unittest.TestCase):
         )
         self.assertEqual(before, after)
         text = self._document_text(response.content)
-        self.assertIn('河道水动力—水质模型分析报告', text)
-        self.assertIn('导出测试河', text)
-        self.assertIn('二、异常筛查与污染溯源', text)
-        self.assertIn('三、污染扩散预测（情景模拟）', text)
-        self.assertIn('（三）污染事件情景设置', text)
-        self.assertIn('四、治理建议', text)
-        self.assertIn('（二）通用治理方向与本次核查重点', text)
-        self.assertIn('（三）复测与效果验证建议', text)
-        self.assertIn('五、参数来源与不确定性', text)
-        self.assertIn('六、适用边界与禁止用途', text)
+        # 第三轮解冻：原生 Word 报告新层级（首屏河名标题、先筛查再情景后行动、参数后置）
+        self.assertIn('导出测试河 河道分析报告', text)
+        self.assertIn('一、预警、质控与热点', text)
+        self.assertIn('二、情景模拟：峰值与比较基准', text)
+        self.assertIn('三、复测优先事项', text)
+        self.assertIn('四、治理方向与案例参考', text)
+        self.assertIn('五、溯源候选', text)
+        self.assertIn('六、参数来源与不确定性', text)
+        self.assertIn('七、适用边界与禁止用途', text)
+        self.assertIn('附录  审计依据与生成信息', text)
         self.assertIn('不能直接用于认定污染责任', text)
-        self.assertIn('KaguraNanaga', text)
-        self.assertIn('Required Notice', text)
+        # 彻底移除 format-agent-skill 及虚假/第三方来源声明
+        self.assertNotIn('format-agent-skill', text)
+        self.assertNotIn('KaguraNanaga', text)
+        self.assertNotIn('Required Notice', text)
+        self.assertNotIn('gbt9704', text)
         self.assertNotIn('simulate_pollution_event', text)
         self.assertNotIn('输出文件', text)
         self.assertNotRegex(text, r'[A-Za-z]:\\')
+        # 内容顺序：筛查先于情景，情景先于行动
+        self.assertLess(text.index('一、预警、质控与热点'), text.index('二、情景模拟'))
+        self.assertLess(text.index('二、情景模拟'), text.index('三、复测优先事项'))
 
     def test_export_includes_screening_trace_prediction_and_governance(self):
         session = self.session
@@ -262,6 +265,100 @@ class RiverDocumentExportTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409, response.text)
         self.assertIn('正在处理任务', response.json()['detail'])
 
+
+
+class RiverDocumentLayoutQA(unittest.TestCase):
+    """第三轮：原生 Word 版式与内容要点（不依赖第三方 Skill）。"""
+
+    @staticmethod
+    def _build(snapshot):
+        from backend.river_document import build_river_document
+        from datetime import datetime
+        content, name = build_river_document(snapshot, now=datetime(2026, 12, 20, 13, 23))
+        return content, name
+
+    def test_native_docx_has_deep_teal_hierarchy_bar_compare_and_no_skill(self):
+        from docx import Document
+        from docx.oxml.ns import qn
+        import io
+        black = {
+            '黑点总数': 1230, '黑臭等级分布': {'轻度黑臭': 1179, '重度黑臭': 51}, '聚类热点数': 10,
+            '有效判定点数': 1805, '未判定点数': 0, '非黑臭指数异常点数': 393,
+            '增强评分最高': 1817.96, '内梅罗指数最高': 202.05, '氨氮峰值(mg/L)': 560.15, '溶解氧最低(mg/L)': 0,
+            '数据质量': {'版本': 'walk-qc-v1', '记录数': 1805, '需复核记录数': 47, '输入无效记录数': 0,
+                     '关键指标缺测记录数': 0, '需质控复核预警点数': 47, '其余阈值预警点数': 1183},
+            '缺失指标': ['透明度 (SD)', '氧化还原电位 (ORP)'],
+            '聚类详情': [{'cluster_id': 0, 'count': 52, '黑臭等级': '轻度黑臭', '空间跨度_m': 203.7,
+                      '首末观测跨度_min': 4.2, '主要触发指标': ['DO(52次)'], '需质控复核点数': 0}],
+        }
+        pollution = {
+            '污染物': 'ammonia', '排放位置_m': 2229.85, '排放量_kg': 50, '排放开始_h': 0, '排放时长_min': 30,
+            '模拟时长_h': 6, '峰值浓度_mgL': 5.11, '峰值时刻_h': 0.5, '下游到达时间_h': None,
+            '下游到达判定': {'已达到阈值': False, '判定口径': '下游末断面浓度首次超过该断面初始浓度的 1.3 倍；不代表污染峰到达', '说明': '本模拟时段内未达到浓度阈值'},
+            '相对标准限值': {'目标水质': 'V', '基准_mgL': 2.0, '说明': '浓度超过所选等级标准限值的水质计算节点', '断面数': 197},
+            '相对监测基线': {'基准_mgL': 4.6, '说明': '浓度超过监测基线 1.5 倍的水质计算节点（衡量本次排放带来的增量影响）', '断面数': 0},
+        }
+        snapshot = {
+            'river_ui': {'init': {'河道名称': '雅瑶水道'}, 'form': {'river_name': '雅瑶水道'}, 'hydro': {'工况': '恒定流'}, 'pollution': pollution},
+            'rows': 1805, 'black_spots': black, 'data_filename': '河道巡航走航样本数据.xlsx',
+            'project_name': '仿真示例 S02 仿真单源持续排放',
+            'time_range': ['2025-08-01 10:33:00', '2025-08-01 13:05:00'],
+            'data_identity': {'kind': 'unknown', 'label': '来源未核验的数据'},
+        }
+        content, name = self._build(snapshot)
+        self.assertTrue(name.endswith('.docx'))
+        d = Document(io.BytesIO(content))
+        # 首屏河名标题 + 一句自然语言概括
+        paras = [p.text for p in d.paragraphs]
+        self.assertTrue(any('雅瑶水道' in t for t in paras[:3]))
+        summary = next(t for t in paras if '本期走航记录 1805 条' in t)
+        for token in ('预警 1230 点', '47 点需质控复核', '10 个热点聚类', '峰值', '建议'):
+            self.assertIn(token, summary)
+        # 轻重预警对比：实心块与数量成比例（1179→20块，51→1块），没有合计条
+        bar_table = next(t for t in d.tables if t.rows[0].cells[0].text == '类别')
+        labels = [r.cells[0].text for r in bar_table.rows[1:]]
+        self.assertEqual(labels, ['轻度黑臭', '重度黑臭'])
+        counts = [r.cells[2].text.count('█') for r in bar_table.rows[1:]]
+        self.assertGreater(counts[0], counts[1] * 3)
+        self.assertTrue(all('▁' not in r.cells[2].text for r in bar_table.rows[1:]))
+        # 监测基线实际判线 6.9 与说明；下游未达到保留原文判断；无“— h”缺值
+        crit = next(t for t in d.tables if t.rows[0].cells[0].text == '口径')
+        base_row = [r for r in crit.rows if r.cells[0].text == '相对监测基线'][0]
+        self.assertIn('6.9', base_row.cells[1].text)
+        self.assertIn('1.5 倍', base_row.cells[1].text)
+        all_text = '\n'.join(paras) + '\n' + '\n'.join(c.text for t in d.tables for r in t.rows for c in r.cells)
+        self.assertIn('本模拟时段内未达到浓度阈值', all_text)
+        self.assertIn('1.3 倍', all_text)
+        self.assertNotIn('— h', all_text)
+        self.assertNotIn('format-agent-skill', all_text)
+        self.assertNotIn('KaguraNanaga', all_text)
+        # 热点等级列 noWrap；表头重复、行不拆
+        cluster = next(t for t in d.tables if t.rows[0].cells[0].text == '热点')
+        for row in cluster.rows:
+            self.assertIsNotNone(row.cells[2]._tc.tcPr.find(qn('w:noWrap')))
+        for t in d.tables:
+            if len(t.rows) > 1:
+                self.assertIsNotNone(t.rows[0]._tr.trPr.find(qn('w:tblHeader')))
+                self.assertIsNotNone(t.rows[1]._tr.trPr.find(qn('w:cantSplit')))
+        # 项目名仿真与未核验文件并存提示核对
+        self.assertIn('先核对数据来源与身份', all_text)
+
+    def test_missing_args_docx_is_graceful_without_pseudo_units(self):
+        from docx import Document
+        import io
+        snapshot = {'river_ui': {'init': {'河道名称': '缺参测试河'}, 'form': {}}, 'rows': 0,
+                    'black_spots': {}, 'pollution': {}, 'data_identity': {'kind': 'unknown', 'label': '来源未核验的数据'}}
+        content, _ = self._build(snapshot)
+        d = Document(io.BytesIO(content))
+        all_text = '\n'.join(p.text for p in d.paragraphs) + '\n' + '\n'.join(c.text for p in d.tables for r in p.rows for c in r.cells)
+        self.assertIn('缺参测试河', all_text)
+        self.assertIn('本次尚未保存筛查结果', all_text)
+        self.assertIn('本次未运行污染事件模拟', all_text)
+        self.assertNotIn('— h', all_text)
+        self.assertNotIn('— kg', all_text)
+        self.assertNotIn('— mg/L', all_text)
+        self.assertIsNone(next((t for t in d.tables if t.rows[0].cells[0].text == '类别'), None))
+        self.assertNotIn('format-agent-skill', all_text)
 
 if __name__ == '__main__':
     unittest.main()
