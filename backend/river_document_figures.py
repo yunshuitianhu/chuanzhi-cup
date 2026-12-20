@@ -752,7 +752,7 @@ def _plot_track(track: dict, cjk: bool) -> tuple[bytes, str] | None:
                 ha = "right"
             for (cx, cy, radius, c), ly in zip(items, lys):
                 anchor_x = cx + radius if side == "right" else cx - radius
-                ax.annotate(f"热点{c.get('id')}", xy=(anchor_x, cy), xytext=(label_x, ly), fontsize=7.0, color="#0E4F5A",
+                ax.annotate(f"热点{c.get('id')}" if cjk else f"H{c.get('id')}", xy=(anchor_x, cy), xytext=(label_x, ly), fontsize=7.0, color="#0E4F5A",
                             va="center", ha=ha, arrowprops=dict(arrowstyle="-", color="#0E4F5A", lw=0.7, alpha=0.6,
                                                                  shrinkA=0, shrinkB=0), zorder=6)
     ax.set_xlim(min(xs) - span * 0.30, max(xs) + span * 0.30)
