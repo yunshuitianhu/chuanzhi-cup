@@ -957,6 +957,12 @@ class _ReportBuilder:
         repeat = OxmlElement("w:tblHeader")
         repeat.set(qn("w:val"), "true")
         header_properties.append(repeat)
+        header_properties.append(OxmlElement("w:cantSplit"))
+        # 固定布局下必须同步 tblGrid 列宽，否则 Word 会按等宽/内容重排造成标题列被拆
+        grid = table._tbl.tblGrid
+        for index, grid_col in enumerate(list(grid)):
+            if index < len(widths):
+                grid_col.set(qn("w:w"), str(int(widths[index].twips)))
         for row_index, row in enumerate(rows):
             cells = table.add_row().cells
             row_properties = table.rows[-1]._tr.get_or_add_trPr()
@@ -1085,7 +1091,10 @@ def _summary_sentence(snapshot: dict, black: dict, pollution: dict, rows_count: 
         parts.append("本次尚未保存筛查结果")
     if pollution:
         peak = pollution.get("峰值浓度_mgL")
-        parts.append(f"给定排放情景下模拟峰值为 {_u(peak, 'mg/L')}")
+        if peak is not None and peak != "":
+            parts.append(f"给定排放情景下模拟峰值为 {_u(peak, 'mg/L')}")
+        else:
+            parts.append("给定排放情景下模拟峰值未提供")
     else:
         parts.append("本次未运行污染事件模拟")
     if black:
@@ -1187,7 +1196,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
             if quality.get("记录数") is not None:
                 qc_table.append(("数据质量检查版本", _text(quality.get("版本"))))
                 qc_table.append(("检查记录数", _text(quality.get("记录数"))))
-                qc_table.append(("需质控复核记录数", _text(quality.get("需复核记录数"))))
+                qc_table.append(("需复核记录数（质控标记口径）", _text(quality.get("需复核记录数"))))
                 qc_table.append(("输入无效记录数", _text(quality.get("输入无效记录数"))))
                 qc_table.append(("关键指标缺测记录数", _text(quality.get("关键指标缺测记录数"))))
             if qc_flagged is not None:
@@ -1276,15 +1285,20 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
                 base_value = _number(item.get("基准_mgL"))
                 if label == "相对监测基线" and base_value is not None:
                     threshold = round(base_value * 1.5, 2)
-                    basis = f"基准 {base_value:g} mg/L；判线 = 监测基线的 1.5 倍 = {threshold:g} mg/L"
-                    note = _text(item.get("说明")) + f"（本次判线 {threshold:g} mg/L）"
+                    # 基准_mgL 是监测基线值本身（不是判线）；按说明口径“超过基线 1.5 倍”显示实际判线。
+                    basis = f"基线 {base_value:g} mg/L（判线 = 基线 × 1.5 = {threshold:g} mg/L）"
+                    note = _text(item.get("说明")) + f"；本次超过基线 1.5 倍的判线为 {threshold:g} mg/L"
                 else:
                     basis = f"{_text(item.get('基准_mgL'))} mg/L"
                     note = _text(item.get("说明"))
-                criteria_rows.append((label, basis, _text(item.get("断面数")), note))
+                range_value = item.get("桩号范围_m")
+                range_text = "—"
+                if isinstance(range_value, (list, tuple)) and len(range_value) == 2:
+                    range_text = f"{_text(range_value[0])}—{_text(range_value[1])} m"
+                criteria_rows.append((label, basis, _text(item.get("断面数")), range_text, note))
             if criteria_rows:
                 report.heading("比较基准（两个口径不能混用）", 2)
-                report.table(["口径", "基准", "超过基准的节点数", "说明"], criteria_rows)
+                report.table(["口径", "基准/判线", "超过基准的节点数", "桩号范围", "说明"], criteria_rows)
                 report.body("两个口径的基准不同：一个回答“是否超过所选标准限值”，另一个回答“本次排放相对监测基线改变了多少”。节点数随水质网格细分变化，且不能与走航预警数直接比较。")
             snap_info = _dict(pollution.get("源位置离散"))
             if snap_info.get("说明"):
@@ -1443,11 +1457,12 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
                 if item:
                     balance_rows.append((
                         names.get(key, key), _text(item.get("initial_kg")), _text(item.get("injected_kg")),
-                        _text(item.get("outflow_kg")), _text(item.get("reaction_change_kg")),
-                        _text(item.get("final_kg")), _text(item.get("residual_kg")),
+                        _text(item.get("inflow_kg")), _text(item.get("outflow_kg")),
+                        _text(item.get("reaction_change_kg")), _text(item.get("final_kg")),
+                        _text(item.get("residual_kg")),
                     ))
             if balance_rows:
-                report.table(["组分", "初始 kg", "注入 kg", "流出 kg", "反应变化 kg", "最终 kg", "残差 kg"], balance_rows)
+                report.table(["组分", "初始 kg", "注入 kg", "流入 kg", "流出 kg", "反应变化 kg", "最终 kg", "残差 kg"], balance_rows)
                 report.caption("质量核算为模型内部守恒检查；残差不为零表示数值误差，不等于现场排放量误差。")
     report.kv_table(audit_rows)
     if sample:

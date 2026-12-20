@@ -325,7 +325,9 @@ class RiverDocumentLayoutQA(unittest.TestCase):
         crit = next(t for t in d.tables if t.rows[0].cells[0].text == '口径')
         base_row = [r for r in crit.rows if r.cells[0].text == '相对监测基线'][0]
         self.assertIn('6.9', base_row.cells[1].text)
-        self.assertIn('1.5 倍', base_row.cells[1].text)
+        self.assertIn('1.5', base_row.cells[1].text)
+        # 桩号范围列保留
+        self.assertEqual(crit.rows[0].cells[3].text, '桩号范围')
         all_text = '\n'.join(paras) + '\n' + '\n'.join(c.text for t in d.tables for r in t.rows for c in r.cells)
         self.assertIn('本模拟时段内未达到浓度阈值', all_text)
         self.assertIn('1.3 倍', all_text)
@@ -359,6 +361,59 @@ class RiverDocumentLayoutQA(unittest.TestCase):
         self.assertNotIn('— mg/L', all_text)
         self.assertIsNone(next((t for t in d.tables if t.rows[0].cells[0].text == '类别'), None))
         self.assertNotIn('format-agent-skill', all_text)
+
+
+class RiverDocumentReviewFixes(unittest.TestCase):
+    """复审预检修复回归：质量核算 inflow 列、QC 两口径不混名、表头 cantSplit、tblGrid 固定列宽、缺值摘要。"""
+
+    def _build(self, snapshot):
+        from backend.river_document import build_river_document
+        from datetime import datetime
+        return build_river_document(snapshot, now=datetime(2026, 12, 20, 13, 23))[0]
+
+    def test_quality_balance_includes_inflow_and_header_no_split_and_grid(self):
+        from docx import Document
+        from docx.oxml.ns import qn
+        import io
+        pollution = {
+            '污染物': 'ammonia', '峰值浓度_mgL': 5.11,
+            '质量核算': {'ammonia': {
+                'initial_kg': 1999.21, 'injected_kg': 50, 'inflow_kg': 12.5, 'outflow_kg': 4589.35,
+                'reaction_change_kg': -79.58, 'final_kg': 1980.64, 'residual_kg': -1e-9}},
+            '相对监测基线': {'基准_mgL': 4.6, '说明': '超基线1.5倍', '断面数': 0, '桩号范围_m': [0, 0]},
+        }
+        black = {'黑点总数': 5, '数据质量': {'版本': 'walk-qc-v1', '记录数': 10, '需复核记录数': 3,
+                                       '输入无效记录数': 0, '关键指标缺测记录数': 0,
+                                       '需质控复核预警点数': 5, '其余阈值预警点数': 0}}
+        snapshot = {'river_ui': {'init': {'河道名称': '修复回归河'}, 'form': {}, 'hydro': {'工况': '恒定流'}, 'pollution': pollution},
+                    'rows': 10, 'black_spots': black, 'data_identity': {'kind': 'unknown', 'label': '来源未核验的数据'}}
+        d = Document(io.BytesIO(self._build(snapshot)))
+        bal = next(t for t in d.tables if t.rows[0].cells[0].text == '组分')
+        headers = [c.text for c in bal.rows[0].cells]
+        self.assertIn('流入 kg', headers)
+        self.assertEqual(len(headers), 8)
+        self.assertIn('12.5', bal.rows[1].cells[headers.index('流入 kg')].text)
+        # 表头不拆行 + 数据行不拆行；tblGrid 列宽与单元格一致（固定布局）
+        for t in d.tables:
+            if len(t.rows) > 1:
+                self.assertIsNotNone(t.rows[0]._tr.trPr.find(qn('w:cantSplit')))
+                grid = list(t._tbl.tblGrid)
+                if grid:
+                    self.assertTrue(all(g.get(qn('w:w')) for g in grid))
+        # QC 两口径不混名
+        all_text = '\n'.join(c.text for t in d.tables for r in t.rows for c in r.cells)
+        self.assertIn('需复核记录数（质控标记口径）', all_text)
+        self.assertIn('需质控复核预警点数', all_text)
+        # 摘要缺峰值时不出“未提供 mg/L”
+        self.assertFalse(any('未提供 mg/L' in p.text for p in d.paragraphs))
+
+    def test_summary_sentence_missing_peak_never_renders_pseudo_unit(self):
+        from backend.river_document import _summary_sentence
+        text = _summary_sentence({}, {'黑点总数': 5}, {'污染物': 'ammonia'}, 10, 'file.xlsx')
+        self.assertNotIn('未提供 mg/L', text)
+        self.assertIn('模拟峰值未提供', text)
+        text2 = _summary_sentence({}, {}, {}, 0, '')
+        self.assertNotIn('未提供', text2)
 
 if __name__ == '__main__':
     unittest.main()
