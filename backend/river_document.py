@@ -1023,8 +1023,8 @@ class _ReportBuilder:
                 grid_rows.append((label, f"{_text(value)} {unit}", bar))
             else:
                 grid_rows.append((label, "—", "—"))
-        self.table(["类别", "数量", "对比条（实心块与数量成比例，空白不计）"], grid_rows)
-        self.caption(f"{title}：实心块数与各自数量成比例（按本表最大一项取 20 格归一），空白不代表数值；对比条不代表污染程度或位置。")
+        self.table(["类别", "数量", "预警数量对比"], grid_rows)
+        self.caption(f"{title}：最长条代表点数最多的等级，准确点数见数量列。")
 
     def theme_block(self, title: str, text: str, *, fill: str = "E8F3F4", accent: str = "11626D") -> None:
         from docx.enum.table import WD_TABLE_ALIGNMENT
@@ -1101,7 +1101,7 @@ def _summary_sentence(snapshot: dict, black: dict, pollution: dict, rows_count: 
         parts.append("建议先复核需质控的读数与热点段，再按复测优先事项安排采样与核实")
     else:
         parts.append("建议先补充筛查或运行情景模拟后再安排现场核实")
-    return "；".join(parts) + "。"
+    return "。".join(parts) + "。"
 
 
 def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
@@ -1119,7 +1119,7 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     rows_count = _row_count(snapshot)
     data_filename = _safe_data_filename(snapshot.get("data_filename"))
     sample = _dict(snapshot.get("sample_meta"))
-    synthetic = identity.get("kind") == "synthetic" or bool(sample) or "仿真" in _text(snapshot.get("project_name"))
+    synthetic = identity.get("kind") == "synthetic" or bool(sample)
     has_screening = bool(black)
     has_pollution = bool(pollution)
     has_hydro = bool(hydro)
@@ -1127,10 +1127,14 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
     report = _ReportBuilder(now)
     # 首屏：河名标题
     report.title(f"{river_name} 河道分析报告")
-    report.subtitle(
-        f"走航筛查与情景模拟 · 生成时间 {now.strftime('%Y-%m-%d %H:%M')} · "
-        "自动整理当前会话已保存结果，不是现场监测报告"
-    )
+    report.subtitle(f"走航筛查与情景模拟    ·    生成于 {now:%Y-%m-%d %H:%M}")
+    period = snapshot.get("time_range")
+    if isinstance(period, (list, tuple)) and len(period) == 2:
+        report.caption(f"监测时段    {_text(period[0])} 至 {_text(period[1])}")
+    # 首页一句话概括：记录/预警/质控/热点和建议（全部来自当前快照，不硬编码）
+    summary_sentence = _summary_sentence(snapshot, black, pollution, rows_count, data_filename)
+    if summary_sentence:
+        report.paragraph("WQ Body", summary_sentence)
 
     # 数据身份与核对提示（项目名仿真 / 未核验文件并存）
     project_name = _text(_first(snapshot.get("project_name"), "临时会话（未保存项目）"))
@@ -1139,43 +1143,21 @@ def _build_base_docx(snapshot: dict, now: datetime) -> bytes:
         check_lines.append(
             f"数据身份：{_text(_first(identity.get('label'), '来源未核验的数据'))}；"
             f"项目名为“{project_name}”，文件“{data_filename or '未载入'}”。"
-            "项目名与文件来源需要核对：若为本机自采或真实走航数据，请确认模型参数没有沿用仿真示例；"
-            "若为仿真数据，本报告仅用于受控算法校验，不能用于认定当地污染或现场准确率。"
+            "请核对文件来源和模型参数。"
+            "仿真结果仅用于算法校验。"
         )
     if _first(identity.get("kind"), "") == "unknown" or identity.get("independently_verified") is False:
         check_lines.append(
-            "来源未独立核验：仪器校准、断面几何、流量和参数须现场核实；"
-            "本报告只基于当前会话保存的输入与计算结果，未新增采样或人工复核。"
+            "来源未独立核验。请核实仪器校准记录、断面几何和流量。"
+            ""
         )
     if check_lines:
         report.note_box("先核对数据来源与身份", check_lines)
 
-    # 摘要：一眼看到的关键数字（不硬编码，缺省显示未运行）
-    summary_rows: list[tuple[str, str]] = [
-        ("监测记录", f"{rows_count} 条" if rows_count else "未载入走航数据"),
-        ("时间范围", f"{_text(snapshot.get('time_range')[0])} 至 {_text(snapshot.get('time_range')[1])}"
-            if isinstance(snapshot.get("time_range"), (list, tuple)) and len(snapshot.get("time_range")) == 2 else "—"),
-    ]
-    if has_screening:
-        summary_rows.append(("预警采样点（黑点总数）", _text(black.get("黑点总数"))))
-        distribution = _dict(black.get("黑臭等级分布"))
-        if distribution:
-            summary_rows.append(("等级分布", "，".join(f"{k} {_text(v)}" for k, v in distribution.items())))
-        summary_rows.append(("聚类热点", _text(black.get("聚类热点数"))))
-    else:
-        summary_rows.append(("异常筛查", "本次未保存筛查结果（可在工具页运行「黑臭筛查」）"))
-    if has_pollution:
-        summary_rows.append(("模拟峰值（情景）", _u(pollution.get("峰值浓度_mgL"), "mg/L")))
-    else:
-        summary_rows.append(("情景模拟", "本次未运行污染事件模拟"))
-    # 首页一句话概括：记录/预警/质控/热点和建议（全部来自当前快照，不硬编码）
-    summary_sentence = _summary_sentence(snapshot, black, pollution, rows_count, data_filename)
-    if summary_sentence:
-        report.paragraph("WQ Body", summary_sentence)
-    report.kv_table(summary_rows)
+
 
     # 一、预警、质控与热点（先筛查）
-    report.heading("一、预警、质控与热点（先看筛查）", 1)
+    report.heading("一、预警、质控与热点", 1)
     if has_screening:
         total_warn = _number(black.get("黑点总数"))
         distribution = _dict(black.get("黑臭等级分布"))
