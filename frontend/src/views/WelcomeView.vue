@@ -30,7 +30,7 @@ onBeforeUnmount(() => { disposed = true; disposeEffect() })
     <div class="welcome-shade" aria-hidden="true"></div>
 
     <header class="welcome-header">
-      <a class="welcome-brand" href="/" aria-label="水质溯源与检测助手首页">
+      <a class="welcome-brand" href="/" aria-label="水质检测与溯源助手首页">
         <svg viewBox="0 0 32 38" fill="none" aria-hidden="true"><path d="M16 2C13 10 3 18 3 25a13 13 0 0 0 26 0C29 18 19 10 16 2Z" stroke="currentColor" stroke-width="1.4"/><path d="M5 25c5-5 9 5 14 0s7-1 8 0M9 29c3 2 5 2 7 1" stroke="currentColor" stroke-width="1.2"/></svg>
         <span>水境<span class="brand-divider">/</span><span class="brand-english">AQUA INSIGHT</span></span>
       </a>
@@ -39,9 +39,9 @@ onBeforeUnmount(() => { disposed = true; disposeEffect() })
 
     <section class="welcome-copy">
       <p class="welcome-eyebrow"><span></span>让每一滴水，有迹可循</p>
-      <h1 id="welcome-title" aria-label="水质溯源与检测助手">
-        <span class="title-line" aria-hidden="true"><TechTextLine text="水质溯源" /></span>
-        <span class="title-line" aria-hidden="true"><TechTextLine text="与检测助手" /><span class="title-dot">.</span></span>
+      <h1 id="welcome-title" aria-label="水质检测与溯源助手">
+        <span class="title-line" aria-hidden="true"><TechTextLine text="水质检测" /></span>
+        <span class="title-line" aria-hidden="true"><TechTextLine text="与溯源助手" /><span class="title-dot">.</span></span>
       </h1>
       <p class="welcome-description">读懂水质变化，追寻污染线索。<br>连接监测数据、可视分析与智能研判。</p>
       <div class="welcome-entries" role="group" aria-label="选择使用方式">
