@@ -27,7 +27,7 @@ from unittest.mock import patch
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(PROJ)
 # 用 app.py 相同的导入方式（项目根在 sys.path，走 water_quality_mcp.src.* 全路径）。
-# 注意：环境里存在指向 D:\aiRAG 的 editable 安装，短路径 water_quality_mcp.X
+# 注意：环境里存在指向 %OTHER_PROJECT% 的 editable 安装，短路径 water_quality_mcp.X
 # 会解析到那份代码而非本项目，故此处必须用全路径。
 sys.path.insert(0, PROJ)
 from scripts.secret_scan import is_known_text_hash, metadata_hash_spans

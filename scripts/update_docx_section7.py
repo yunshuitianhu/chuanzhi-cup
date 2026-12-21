@@ -10,7 +10,7 @@ import os, sys
 # Fix encoding
 sys.stdout.reconfigure(encoding='utf-8')
 
-DOC_PATH = r"C:\Users\Cloud-Mist Sky Lake\Desktop\水质监测溯源助手_说明文档.docx"
+DOC_PATH = (os.environ.get("WQ_DOC_PATH") or os.path.expanduser(r"~\Desktop\水质监测溯源助手_说明文档.docx"))
 
 doc = Document(DOC_PATH)
 paragraphs = [p for p in doc.paragraphs]

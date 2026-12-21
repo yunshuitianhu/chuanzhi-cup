@@ -15,7 +15,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 BASE = "http://localhost:5173"
-SAMPLE = r"C:\Users\Cloud-Mist Sky Lake\Desktop\苗圃杯\无人船智能水质监测分析和因果溯源样本数据\河道巡航走航样本数据.xlsx"
+SAMPLE = (os.environ.get("WQ_SAMPLE_FILE") or os.path.expanduser(r"~\Desktop\苗圃杯\无人船智能水质监测分析和因果溯源样本数据\河道巡航走航样本数据.xlsx"))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "wq_shot")
 os.makedirs(OUT, exist_ok=True)
 

@@ -47,7 +47,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('sample', nargs='?', default=r"C:\Users\Cloud-Mist Sky Lake\Desktop\苗圃杯\无人船智能水质监测分析和因果溯源样本数据\河道巡航走航样本数据.xlsx")
+parser.add_argument('sample', nargs='?', default=(os.environ.get("WQ_SAMPLE_FILE") or os.path.expanduser(r"~\Desktop\苗圃杯\无人船智能水质监测分析和因果溯源样本数据\河道巡航走航样本数据.xlsx")))
 parser.add_argument('--offline', action='store_true', help='以受控外部适配器覆盖成功字段；不是在线服务验收')
 args = parser.parse_args()
 SAMPLE = args.sample

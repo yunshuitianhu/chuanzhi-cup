@@ -7,7 +7,7 @@ from docx.oxml import OxmlElement
 from copy import deepcopy
 import os
 
-DOC_PATH = r"C:\Users\Cloud-Mist Sky Lake\Desktop\水质监测溯源助手_说明文档.docx"
+DOC_PATH = (os.environ.get("WQ_DOC_PATH") or os.path.expanduser(r"~\Desktop\水质监测溯源助手_说明文档.docx"))
 BACKUP_PATH = DOC_PATH.replace(".docx", "_backup.docx")
 
 # ---- helpers ----

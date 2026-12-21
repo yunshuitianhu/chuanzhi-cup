@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 
 SAMPLE = (sys.argv[1] if len(sys.argv) > 1 else
-          r"C:\Users\Cloud-Mist Sky Lake\Desktop\苗圃杯\无人船智能水质监测分析和因果溯源样本数据\河道巡航走航样本数据.xlsx")
+          (os.environ.get("WQ_SAMPLE_FILE") or os.path.expanduser(r"~\Desktop\苗圃杯\无人船智能水质监测分析和因果溯源样本数据\河道巡航走航样本数据.xlsx")))
 
 results = []
 
