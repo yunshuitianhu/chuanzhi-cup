@@ -6,6 +6,7 @@ import asyncio
 import json
 from queue import Queue, Empty, Full
 import threading
+from contextvars import copy_context
 import time
 
 from fastapi import APIRouter, Depends, Request, HTTPException, Query
@@ -87,7 +88,7 @@ def start_run(session, message, auto, context_id=None):
                         session.analysis_status='cancelled'
                 session.operation_lock.release()
                 run.finished.set()
-    thread=threading.Thread(target=worker,name='water-agent-'+run.id[:8],daemon=True)
+    thread=threading.Thread(target=copy_context().run, args=(worker,),name='water-agent-'+run.id[:8],daemon=True)
     try:
         thread.start()
     except BaseException:

@@ -84,6 +84,17 @@ async def session_middleware(request: Request, call_next):
     都带上这个头，前端只需在一处读取。无状态 GET（健康检查/首页/示例目录/
     省份列表/底图/文档）不创建、不恢复会话；容量满返回明确 503 JSON。
     """
+    from water_quality_mcp.src.water_quality_mcp.config import SESSION_KEYS
+    if request.url.path.startswith('/api/maps/'):
+        live = STORE.existing(request.headers.get("X-Session-Id"))
+        token = SESSION_KEYS.set(getattr(live, '_service_keys', None))
+        try:
+            result = await call_next(request)
+            if live is not None:
+                result.headers["Cache-Control"] = "private, no-store"
+            return result
+        finally:
+            SESSION_KEYS.reset(token)
     if not _needs_session(request):
         return await call_next(request)
     try:
@@ -92,7 +103,14 @@ async def session_middleware(request: Request, call_next):
         return JSONResponse(status_code=503, content={'detail': str(exc)},
                             headers={'Cache-Control': 'no-store', 'Retry-After': '5'})
     request.state.session_id = session.id
-    response = await call_next(request)
+    # Runtime only. Not a dataclass field or part of the project schema.
+    token = SESSION_KEYS.set(vars(session).setdefault('_service_keys', {}))
+    try:
+        response = await call_next(request)
+    finally:
+        SESSION_KEYS.reset(token)
+    if request.url.path.startswith('/api/config'):
+        response.headers['Cache-Control'] = 'no-store'
     response.headers["X-Session-Id"] = session.id
     return response
 

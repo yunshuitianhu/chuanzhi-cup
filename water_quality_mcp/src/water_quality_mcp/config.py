@@ -15,6 +15,10 @@
 
 import logging
 import os
+from contextvars import ContextVar
+
+# Only the web middleware binds this mapping. CLI callers retain environment defaults.
+SESSION_KEYS: ContextVar[dict | None] = ContextVar("wq_session_keys", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -124,12 +128,12 @@ def _parse_env_file(path: str):
 def resolve_api_key(env_var: str, tool_param: str | None = None) -> str | None:
     """解析 API 密钥。
 
-    优先级: 显式传入的参数 > 环境变量（含 load_env() 从 .env 载入的）。
+    优先级: 显式传入的参数 > Web 会话 > 环境变量（含 load_env() 从 .env 载入的）。
 
     注意: 空字符串与纯占位符（如 "your-amap-key-here"）视为未配置，
     返回 None —— 否则调用方会拿占位符去请求，得到难以定位的认证错误。
     """
-    candidate = tool_param or os.environ.get(env_var) or ""
+    candidate = tool_param or (SESSION_KEYS.get() or {}).get(env_var) or os.environ.get(env_var) or ""
     candidate = candidate.strip()
     if not candidate or _is_placeholder(candidate):
         return None

@@ -366,6 +366,11 @@ class SessionStore:
                 return session
             waiter.wait()
 
+    def existing(self, session_id: str | None) -> Session | None:
+        """Map tiles can use a live session without creating or restoring one."""
+        with self._lock:
+            return self._sessions.get(session_id) if session_id else None
+
     def drop(self, session_id: str) -> None:
         with self._lock:
             session = self._sessions.pop(session_id, None)

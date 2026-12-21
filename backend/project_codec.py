@@ -5,6 +5,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import PurePosixPath, Path
+import os
 import platform
 import re
 import zipfile
@@ -46,7 +47,10 @@ def _read_json(raw):
 
 def _scrubber():
     from water_quality_mcp.src.water_quality_mcp.config import resolve_api_key
-    secrets = [resolve_api_key(k) for k in ('DEEPSEEK_API_KEY', 'AMAP_KEY', 'CLOUD_TOKEN')]
+    names = ('DEEPSEEK_API_KEY', 'AMAP_KEY', 'CLOUD_TOKEN')
+    # An override must not disable redaction of the underlying server credential.
+    secrets = sorted({v for k in names for v in (resolve_api_key(k), os.environ.get(k)) if v},
+                     key=len, reverse=True)
     def scrub(text):
         for secret in secrets:
             if secret:

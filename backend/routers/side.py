@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 import threading
+from contextvars import copy_context
 from queue import Queue, Empty, Full
 from uuid import uuid4
 
@@ -242,7 +243,7 @@ def chat(thread_id: str, payload: Ask, request: Request, session=Depends(get_ses
                 session.operation_lock.release()
                 run.finished.set()
 
-    thread_worker = threading.Thread(target=worker, name='quote-' + run.id[:8], daemon=True)
+    thread_worker = threading.Thread(target=copy_context().run, args=(worker,), name='quote-' + run.id[:8], daemon=True)
     try:
         thread_worker.start()
     except BaseException:

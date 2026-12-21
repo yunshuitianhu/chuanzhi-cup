@@ -30,7 +30,7 @@ class ConfigStateTests(unittest.TestCase):
         self.assertEqual(state['amap']['configured'], False)
         self.assertIn('未配置', state['amap']['notice'])
         self.assertNotIn(marker, response.text)
-        self.assertTrue(all(set(item) == {'configured', 'verified', 'notice'}
+        self.assertTrue(all(set(item) == {'configured', 'verified', 'notice', 'source'}
                             for item in state.values()))
 
 
