@@ -122,12 +122,22 @@ export interface ChatMessage {
   vision?: VisionInfo
 }
 export interface ChatHistory { messages: ChatMessage[]; analysis_revision: number }
+export interface KeyState {
+  configured: boolean; verified: boolean; notice: string
+  /** session=仅当前网页会话保存；server=服务器默认；none=未配置 */
+  source?: 'session' | 'server' | 'none'
+}
 export interface Config {
   keys: { deepseek?: boolean; amap?: boolean; starcloud?: boolean }
-  key_state?: Record<string,{configured:boolean;verified:boolean;notice:string}>
+  key_state?: Record<string,KeyState>
   target_water_class: WaterClass
   valid_classes: WaterClass[]
 }
+/** 密钥操作：test/clear 只含 provider+action；save 另带 value（只在请求体，不持久化）。 */
+export type KeyProvider = 'deepseek' | 'amap' | 'starcloud'
+export type KeyActionRequest =
+  | { provider: KeyProvider; action: 'test' | 'clear' }
+  | { provider: KeyProvider; action: 'save'; value: string }
 export interface DataStatus {
   has_data: boolean; rows: number; video_frames: number
   has_black_spots: boolean; black_spot_count: number

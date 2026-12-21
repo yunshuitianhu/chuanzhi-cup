@@ -68,7 +68,7 @@ async function download() {
       <button class="import-project" :disabled="busy" @click="fileInput.click()">导入项目包</button>
     </details>
     <input ref="fileInput" type="file" accept=".wqproj,.zip" hidden @change="upload" />
-    <details class="project-help"><summary>项目保存说明</summary><p class="note">修改后请保存；切换前自动保存。临时会话会先存为未命名项目。导入保留原项目，密钥在本机单独配置。</p></details>
+    <details class="project-help"><summary>项目保存说明</summary><p class="note">修改后请保存；切换前自动保存。临时会话会先存为未命名项目。导入保留原项目；密钥不进入项目包，可在「服务配置」按网页会话填写或由服务器 .env 提供。</p></details>
   </section>
 </template>
 

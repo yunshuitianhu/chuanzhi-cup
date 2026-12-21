@@ -2,6 +2,7 @@ import {textQuestionState,quoteKey,matchesTextQuote,MAX_QUOTE} from '../utils/te
 import { defineStore } from 'pinia'
 import { api, ApiError, errorMessage } from '../api/client'
 import { isQuestionContext, questionContextMatches, contextQuestion, sourceReviewQuestion } from '../utils/questionContext'
+import { cleanKeyValue, isKeyProvider, validKeyValue } from '../utils/keyState.js'
 
 /**
  * 会话状态 store（Pinia）。
@@ -465,6 +466,31 @@ export const useSessionStore = defineStore('session', {
     async refreshConfig() {
       this.config = await api.config()
       return this.config
+    },
+    /** 会话密钥保存（值只在本次请求体里发送，不写入 state/本地存储/URL）。
+     * @param {import('../types/contracts').KeyProvider} provider @param {string} value
+     * @returns {Promise<import('../types/contracts').Config>} */
+    async saveKey(provider, value) {
+      if (!isKeyProvider(provider)) throw new Error('请选择要配置的服务。')
+      const text = cleanKeyValue(value)
+      if (!validKeyValue(text)) throw new Error('密钥格式不符合要求（8—2048 位可见 ASCII 字符，不含空格或中文）。')
+      const result = await api.configKey({ provider, action: 'save', value: text })
+      this.config = result
+      return result
+    },
+    /** 清除会话密钥并恢复服务器默认。 @param {import('../types/contracts').KeyProvider} provider */
+    async clearKey(provider) {
+      if (!isKeyProvider(provider)) throw new Error('请选择要配置的服务。')
+      const result = await api.configKey({ provider, action: 'clear' })
+      this.config = result
+      return result
+    },
+    /** 测试已保存的密钥（只发 provider+action；测试会实际请求外部服务，可能消耗额度）。 @param {import('../types/contracts').KeyProvider} provider */
+    async testKey(provider) {
+      if (!isKeyProvider(provider)) throw new Error('请选择要配置的服务。')
+      const result = await api.configKey({ provider, action: 'test' })
+      this.config = result
+      return result
     },
     /** 读取内置示例目录；只读，不载入数据、不创建演示项目。 */
     async loadSamples(force = false) {

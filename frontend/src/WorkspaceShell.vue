@@ -17,6 +17,7 @@ import TextSelectionMenu from './components/TextSelectionMenu.vue'
 import SideQuestions from './components/SideQuestions.vue'
 import TextSourceReturn from './components/TextSourceReturn.vue'
 import Toast from './components/Toast.vue'
+import ServiceSettings from './components/ServiceSettings.vue'
 import TargetCursor from './components/TargetCursor.vue'
 import WorkspaceBackground from './components/WorkspaceBackground.vue'
 import { createRouteLoadRecovery } from './utils/routeFailures.js'
@@ -167,17 +168,21 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
         </p>
       </section>
 
-      <details class="service-settings"><summary>外部服务配置<span>{{ keySummary.filter(k=>k.ok).length }}/3 已填写</span></summary><div class="service-body"><h3 class="panel-title">密钥状态</h3>
-        <div class="key-row" v-for="k in keySummary" :key="k.name">
-          <span class="dot" :class="{ ok: k.ok }"></span>
+      <section class="panel service-panel" aria-label="外部服务配置">
+        <h3 class="panel-title">外部服务配置</h3>
+        <ServiceSettings variant="sidebar" :ready="store.ready" />
+        <div class="key-row" v-for="k in keySummary" :key="k.key">
+          <span class="dot" :class="{ ok: k.ok, verified: k.verified }"></span>
           <span class="key-name">{{ k.name }}</span>
-          <span class="key-tag" :title="k.notice">{{ keyTag(k) }}</span>
+          <span class="key-tag" :title="[k.notice, k.applyUrl].filter(Boolean).join(' ')" :class="{ warn: k.ok && !k.verified, ok: k.verified }">{{ keyTag(k) }}</span>
         </div>
-        <p class="hint">
-          已填写只表示 <code>.env</code> 中存在配置；本进程是否成功调用，以本次请求结果为准。修改 <code>.env</code>
-          后需重启后端进程，本页不会热加载配置文件。密钥不进入前端、日志或项目包。
+        <p v-if="store.config.keys.deepseek === false" class="hint key-missing" role="status">
+          未配置 AI 模型密钥：可先看示例、筛查与地图；要问 AI 请点上方「服务配置」立即配置。
         </p>
-      </div></details>
+        <p class="hint">
+          仅用于受信服务器部署：本页填写的密钥只保存在当前网页会话内存，不写入本地存储、项目或报告；清除后恢复服务器 <code>.env</code> 默认。「测试连接」需手动触发，会实际请求外部服务并可能消耗额度。
+        </p>
+      </section>
 
       <footer class="side-foot">
         <StatusBadge :ok="store.ready" :text="store.ready ? '后端已连接' : '后端未连接'" />
@@ -186,7 +191,7 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 
     <!-- ─────────── 主区 ─────────── -->
     <main class="main" :inert="(narrow && mobileOpen)||quoteModal">
-      <header v-if="isSimple" class="simple-header"><RouterLink to="/">水质监测与污染溯源助手</RouterLink><span>{{store.projectState.current?.name || '临时会话'}} · {{store.status.rows || 0}} 条记录</span><button type="button" class="simple-text-size" :aria-pressed="textSize === 'large'" @click="toggleTextSize">{{ textSize === 'large' ? '标准字号' : '大字模式' }}</button><nav aria-label="浏览模式"><strong>简易版</strong><RouterLink to="/chat">专业版</RouterLink><a href="#simple-help">帮助</a><JobGuide @go="followGuide" /></nav></header>
+      <header v-if="isSimple" class="simple-header"><RouterLink to="/">水质监测与污染溯源助手</RouterLink><span>{{store.projectState.current?.name || '临时会话'}} · {{store.status.rows || 0}} 条记录</span><ServiceSettings variant="simple" :ready="store.ready" /><button type="button" class="simple-text-size" :aria-pressed="textSize === 'large'" @click="toggleTextSize">{{ textSize === 'large' ? '标准字号' : '大字模式' }}</button><nav aria-label="浏览模式"><strong>简易版</strong><RouterLink to="/chat">专业版</RouterLink><a href="#simple-help">帮助</a><JobGuide @go="followGuide" /></nav></header>
       <nav v-show="!isSimple" class="tabs" aria-label="主要导航">
         <button ref="sidebarToggle" class="sidebar-toggle" :aria-expanded="sidebarVisible" aria-controls="project-sidebar" :aria-label="sidebarVisible ? '收起项目侧栏' : '展开项目侧栏'" :title="sidebarVisible ? '收起项目侧栏' : '展开项目侧栏'" @click="toggleSidebar"><AppIcon name="panel" /><span class="toggle-label">项目与数据</span></button>
         <div ref="navigationTrack" class="tab-links rubber-segment">
@@ -221,6 +226,10 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
           <span v-else class="pill muted">未加载数据</span>
         </div>
       </nav>
+
+      <p v-if="isSimple && store.ready && store.config.keys.deepseek === false" class="simple-ai-missing" role="status">
+        未配置 AI 模型密钥：基础检测、地图与图表可用；要使用 AI 问答请点上方「服务配置」立即配置。
+      </p>
 
       <div id="main-content" class="content" tabindex="-1">
         <section v-if="routeNotice" class="route-notice" role="alert" aria-label="页面加载提示">
@@ -277,18 +286,18 @@ const keySummary = computed(() => keyRows(store.config.keys, store.config.key_st
 .brand-sub{font-size: var(--font-label);color:var(--c-muted);margin-top:5px;letter-spacing:.06em}
 .panel{padding:0 0 20px;border-bottom:1px solid var(--c-border-soft)}
 .panel-title{margin:0 0 12px;font-size: var(--font-label);font-weight:500;color:var(--c-sub);letter-spacing:.06em}
-.key-row{display:flex;align-items:center;gap:9px;padding:5px 0;font-size: var(--font-label)}
+.key-row{display:flex;align-items:flex-start;gap:9px;padding:5px 0;font-size: var(--font-small);line-height:1.5}
 .dot{width:6px;height:6px;border-radius:50%;background:var(--c-muted);flex-shrink:0}
 .dot.ok{background:var(--c-accent-2)}
-.key-name{flex:1}.key-tag{font-size: var(--font-label);color:var(--c-sub)}
+.key-name{flex:0 0 auto;white-space:nowrap}.key-tag{flex:1 1 auto;min-width:0;font-size:var(--font-small);color:var(--c-sub);overflow-wrap:anywhere}
 .hint{margin:12px 0 0;font-size: var(--font-label);color:var(--c-sub);line-height:1.8}
 .hint code{background:var(--c-bg);padding:1px 4px;border-radius:3px}
-.service-settings{font-size: var(--font-label);color:var(--c-sub)}
-.service-settings summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;min-height:36px}
-.service-settings summary::before{content:'＋';color:var(--c-muted)}
-.service-settings[open] summary::before{content:'−'}
-.service-settings summary span{margin-left:auto;color:var(--c-muted);font-size: var(--font-label)}
-.service-body{padding-top:16px}.service-body .panel-title{display:none}
+.service-panel .panel-title{margin-bottom:10px}
+.dot.verified{background:var(--c-accent)}
+.key-tag.warn{color:#e0a43b}.key-tag.ok{color:var(--c-accent)}
+.key-missing{color:#f2c177;margin-top:8px}
+.simple-ai-missing{margin:10px 5% 0;padding:8px 12px;border:1px solid var(--c-border);border-radius:8px;background:var(--c-surface);color:#f2c177;font-size:var(--font-small)}
+.simple-header .svc-wrap{margin-left:auto}
 .class-picker{display:flex;gap:6px}
 .class-btn{flex:1;padding:7px 0;border-radius:6px;border:1px solid var(--c-border);background:transparent;color:var(--c-sub);font-size: var(--font-body);font-weight:500;min-height:36px;transition:background var(--duration-fast),border-color var(--duration-fast)}
 .class-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-ink)}

@@ -22,6 +22,7 @@ import AgentProgress from '../components/AgentProgress.vue'
 import InvestigationBoard from '../components/InvestigationBoard.vue'
 import { consumeAgentStream } from '../utils/agentStream'
 import { createChatScroll } from '../utils/chatScroll'
+import ServiceSettings from '../components/ServiceSettings.vue'
 
 const props=defineProps({compact:{type:Boolean,default:false}})
 const readingFullscreen=ref(false)
@@ -63,11 +64,18 @@ const autoBlockedTitle = computed(()=>store.questionContext?.kind==='source_revi
   ? '已选择只读来源复核，请直接提问复核或先移除复核卡'
   : '已选择情景对照，请直接提问复核或先移除情景卡')
 const aiConfigured = computed(()=>!store.config?.keys || store.config.keys.deepseek!==false)
+const serviceSettings = ref(null)
 function ensureAi(){
   if(aiConfigured.value){aiNotice.value='';return true}
-  aiNotice.value='未配置服务端模型密钥：可先载入内置示例、查看图表和运行基础筛查；AI 问答与报告需在服务端配置模型密钥（.env）并重启后端后重试。'
+  aiNotice.value='未配置服务端模型密钥：可先载入内置示例、查看图表和运行基础筛查；AI 问答与报告需在「服务配置」填写模型 Key（仅本次网页会话有效），或在服务器 .env 配置后重启后端。'
   return false
 }
+function openServiceSettings(){
+  if(!serviceSettings.value)return
+  serviceSettings.value.openSettingsFor('deepseek')
+}
+// 直接在对话页配置密钥后：已配置即清除提示。
+watch(aiConfigured, configured => { if(configured) aiNotice.value='' })
 async function recheckConfig(){
   try{await store.refreshConfig();if(aiConfigured.value)aiNotice.value=''}
   catch(e){toastErr(`配置检查失败：${e.message}`)}
@@ -476,7 +484,8 @@ async function submit(text,auto) {
       </div>
       <div class="reading-controls"><span>{{ compact&&!readingFullscreen ? '全文阅读 · 使用页面滚动' : scrollState.following ? '跟随最新内容' : '已暂停跟随，可继续阅读' }}</span><button v-if="!scrollState.following" type="button" class="latest" @click="latest">{{ scrollState.hasUnseen ? '有新内容 · 回到最新' : '回到最新' }} <span aria-hidden="true">↓</span></button></div>
     </div>
-    <p v-if="aiNotice" class="tip warning" role="alert">{{aiNotice}} <button type="button" class="retry" @click="recheckConfig">刷新配置状态</button></p>
+    <p v-if="aiNotice" class="tip warning" role="alert" data-ai-notice>{{aiNotice}} <button v-if="!compact" type="button" class="retry" @click="openServiceSettings">立即配置</button> <button type="button" class="retry" @click="recheckConfig">刷新配置状态</button></p>
+    <ServiceSettings v-if="!compact" ref="serviceSettings" variant="inline" :ready="store.ready" />
     <form class="composer" @submit.prevent="send">
       <textarea ref="composerEl" aria-label="向水质分析助手提问" v-model="input" rows="2" :disabled="!canAsk || !store.ready || store.loading || running"
         :placeholder="selectedKind==='source_review' ? '核对当前只读复核卡片后，输入或修改复核问题；点击确认发送才会请求模型…' : selectedKind==='image_asset' ? '说说你想从这张图片了解什么…' : '描述你想了解的异常、指标或证据…'" @keydown="composerKey" @input="autosize" @paste="onPaste"></textarea>

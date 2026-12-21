@@ -1,8 +1,17 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import heroImage from '../assets/water-drop-hero.jpg'
 import TechTextLine from '../components/TechTextLine.vue'
+import ServiceSettings from '../components/ServiceSettings.vue'
+import { useSessionStore } from '../stores/session'
+import { keyTag, keyRows } from '../utils/keyState.js'
+
+const store = useSessionStore()
+const welcomeKeys = computed(() => keyRows(store.config.keys, store.config.key_state))
+const deepseekReady = computed(() => welcomeKeys.value.find((k) => k.key === 'deepseek')?.ok === true)
+const connected = computed(() => store.ready || !!store.config?.keys)
+const aiNotice = computed(() => !deepseekReady.value && connected.value)
 
 const surface = ref(null)
 const effectReady = ref(false)
@@ -34,7 +43,10 @@ onBeforeUnmount(() => { disposed = true; disposeEffect() })
         <svg viewBox="0 0 32 38" fill="none" aria-hidden="true"><path d="M16 2C13 10 3 18 3 25a13 13 0 0 0 26 0C29 18 19 10 16 2Z" stroke="currentColor" stroke-width="1.4"/><path d="M5 25c5-5 9 5 14 0s7-1 8 0M9 29c3 2 5 2 7 1" stroke="currentColor" stroke-width="1.2"/></svg>
         <span>水境<span class="brand-divider">/</span><span class="brand-english">AQUA INSIGHT</span></span>
       </a>
-      <span class="welcome-edition">WATER QUALITY INTELLIGENCE</span>
+      <div class="welcome-header-right">
+        <ServiceSettings variant="welcome" :ready="store.ready" @connected="() => {}" />
+        <span class="welcome-edition">WATER QUALITY INTELLIGENCE</span>
+      </div>
     </header>
 
     <section class="welcome-copy">
@@ -55,6 +67,11 @@ onBeforeUnmount(() => { disposed = true; disposeEffect() })
         </RouterLink>
         <RouterLink class="welcome-pro-link" to="/chat">进入专业工作台 →</RouterLink>
       </div>
+      <p v-if="aiNotice" class="welcome-ai-missing" role="status" data-ai-notice>
+        <template v-if="store.error">无法连接本地服务：{{ store.error }}</template>
+        <template v-else>未配置 AI 模型密钥：基础筛查与地图可用，AI 问答与报告需先在右上角「服务配置」填写 DeepSeek Key（仅本次网页会话）。</template>
+      </p>
+      <p v-else-if="deepseekReady" class="welcome-ai-ready" role="status" data-ai-ready>AI 模型密钥已配置（{{ keyTag(welcomeKeys.find((k) => k.key === 'deepseek')) }}）；可在「服务配置」中测试或更换。</p>
       <p class="welcome-entry-note">S04 为模拟生成的仿真示例，不是现场实测；基础筛查与图表无需模型密钥。选择样例不会自动载入，也不会覆盖当前作业。</p>
       <p class="welcome-caption">从观测出发 · 以证据为依据</p>
     </section>
@@ -72,7 +89,10 @@ onBeforeUnmount(() => { disposed = true; disposeEffect() })
 .welcome-ripple{opacity:0;transition:opacity .7s;pointer-events:none}
 .welcome-ripple.ready{opacity:1}.welcome-ripple :deep(canvas){display:block;width:100%;height:100%}
 .welcome-shade{z-index:-2;background:linear-gradient(90deg,rgba(15,31,42,.38),rgba(15,31,42,.06) 55%,transparent 75%)}
-.welcome-header{display:flex;align-items:center;justify-content:space-between;margin:0 5.2%;padding:33px 0;border-bottom:1px solid #d2eef21c}
+.welcome-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 5.2%;padding:33px 0;border-bottom:1px solid #d2eef21c}
+.welcome-header-right{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.welcome-ai-missing,.welcome-ai-ready{margin:14px 0 0;max-width:36em;font-size:clamp(15px,1.05vw,17px);line-height:1.7;padding:8px 12px;border-radius:8px;background:#102532cc;border:1px solid #6fa3b480;color:#e3f1f3}
+.welcome-ai-missing{border-color:#b98a4a;color:#f6d8a6}
 .welcome-brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:#d9ecee;font-size:17px;letter-spacing:.15em}
 .welcome-brand svg{width:27px;height:34px;color:#a4d8d6}.brand-divider{margin:0 15px;color:#a9cfd6;font-weight:300}.brand-english{font-size:var(--font-small);letter-spacing:.14em}
 .welcome-edition{font-size:var(--font-small);letter-spacing:.16em;color:#b3cbd1}

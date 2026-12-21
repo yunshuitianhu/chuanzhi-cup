@@ -16,7 +16,8 @@ import 'leaflet/dist/leaflet.css'
 import { severityLayer } from '../utils/severityLayer'
 import { amapStaticLayer } from '../utils/amapStaticLayer'
 import { displayTrace, wgsToGcj, gcjToWgs } from '../utils/mapCoordinates'
-import { api } from '../api/client'
+import { api, getSessionId } from '../api/client'
+import { starcloudTileLayer } from '../utils/starcloudTiles'
 import { useSessionStore } from '../stores/session'
 import { toastErr } from '../composables/useToast'
 import { nearestSamples, sampleMetrics, numberText } from '../utils/mapInteraction'
@@ -100,20 +101,24 @@ function selectSource(source, automatic = false) {
   if (source === 'amap') baseLayer = amapStaticLayer(api.amapStaticMap, report)
   else {
     const osm = source === 'osm', satellite = source === 'starcloud'
-    baseLayer = L.tileLayer(satellite ? '/api/maps/starcloud/{z}/{x}/{y}' : osm
+    // 星图瓦片由后端代理并使用当前会话密钥：必须带 X-Session-Id 头（自定义 createTile，会话 id 不进入 URL）。
+    baseLayer = satellite ? starcloudTileLayer({ sessionId:getSessionId, maxZoom:sourceMaxZoom(source) })
+      : L.tileLayer(osm
       ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
       : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
       maxZoom:sourceMaxZoom(source), keepBuffer:1,
-      attribution:satellite ? '&copy; <a href="https://www.geovisearth.com/">星图地球</a>'
-        : osm ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' : 'Esri',
+      attribution:osm ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' : 'Esri',
     })
+    let firstError = ''
     baseLayer.on('tileload', () => { successes++; report('ready', `${sourceNames[source]}已加载`) })
-    baseLayer.on('tileerror', () => {
+    baseLayer.on('tileerror', (event) => {
       failures++
-      if (failures >= 3 && !successes) report('error', '底图服务不可达或拒绝访问')
+      if (!firstError && typeof event?.error?.message === 'string') firstError = event.error.message
+      const detail = firstError && /星图|Unsupported|Token|会话/.test(firstError) ? firstError : '底图服务不可达或拒绝访问'
+      if (failures >= 3 && !successes) report('error', detail)
       else if (successes) report('partial', '部分底图未加载，可重试或切换底图')
     })
-    baseLayer.on('load', () => { if (failures && !successes) report('error', '底图服务不可达或拒绝访问') })
+    baseLayer.on('load', () => { if (failures && !successes) report('error', firstError && /星图|Token|会话/.test(firstError) ? firstError : '底图服务不可达或拒绝访问') })
   }
   baseLayer.addTo(map)
   render()
@@ -362,9 +367,21 @@ function focusEvidence() {
 watch(()=>props.focusSampleId,focusEvidence)
 watch(()=>props.simulation,load)
 watch(()=>props.frameIndex,()=>render())
-watch(() => [store.config.keys.starcloud, store.config.keys.amap], ([starcloud, amap]) => {
-  if (starcloud && !tried.has('starcloud')) selectSource('starcloud')
-  else if (amap && !tried.has('amap') && !tried.has('starcloud')) selectSource('amap')
+watch(() => [store.config.keys.starcloud, store.config.keys.amap], ([starcloud, amap], [hadStarcloud, hadAmap]) => {
+  // 新增密钥（含刚保存的会话密钥）时切到可用底图；已有底图时换/清密钥会重新拉取。
+  if (starcloud && (!hadStarcloud || provider.value === 'starcloud')) { selectSource('starcloud'); return }
+  if (amap && (!hadAmap || provider.value === 'amap')) { selectSource('amap'); return }
+  if (provider.value === 'starcloud' && !starcloud) selectSource('esri')
+  else if (provider.value === 'amap' && !amap && !starcloud) selectSource('esri')
+})
+// 星图密钥状态/测试结果变化（保存、清除、换值、测试）时，若当前底图仍是星图也刷新瓦片。
+watch(() => [store.config.key_state?.starcloud?.source, store.config.key_state?.starcloud?.verified,
+  store.config.key_state?.starcloud?.configured], () => {
+  if (provider.value === 'starcloud' && store.config.keys.starcloud && !disposed) selectSource('starcloud')
+})
+// 首次连接拿到会话后，若此前没有会话 id（星图瓦片不会匿名请求），重新拉取当前底图。
+watch(() => store.ready, ready => {
+  if (ready && !disposed && provider.value === 'starcloud' && store.config.keys.starcloud) selectSource('starcloud')
 })
 </script>
 

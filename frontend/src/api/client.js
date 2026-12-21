@@ -237,6 +237,8 @@ export const api = {
   updateInvestigation: (id,body) => request(`/investigations/${encodeURIComponent(id)}`,{method:'PUT',body}),
   /** @returns {Promise<import('../types/contracts').Config>} */
   config: () => request('/config'),
+  /** 会话密钥：save 才带 value（仅发送一次，不进入本地存储/URL）；test 测试已保存的配置；clear 恢复服务器默认。 @param {import('../types/contracts').KeyActionRequest} body @returns {Promise<import('../types/contracts').Config>} */
+  configKey: (body) => request('/config/keys', { method: 'POST', body }),
   /** @param {import('../types/contracts').WaterClass} val @returns {Promise<{ok:boolean,error?:string,analysis_reset?:boolean,target_water_class?:import('../types/contracts').WaterClass}>} */
   setTargetClass: (val) => request('/config/target-class', { method: 'POST', body: { target_water_class: val } }),
 
