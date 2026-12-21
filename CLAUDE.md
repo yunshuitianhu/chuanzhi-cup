@@ -204,7 +204,7 @@ backend/                   FastAPI：会话、项目、数据/示例、Agent、�
    前端在请求头带，后端 `session_middleware` 在中间件层回传（覆盖错误响应）。测试不要手动替客户端带 id 就把用例写完；`tests/后端接口检查.py` 保留“不带 id 查不到数据”的语义。
 
 2. **导入必须用全路径**  
-   本机存在指向 `D:\aiRAG\...` 的 editable 安装。新代码沿用 `backend/__init__.py` 的 sys.path 处理和 `water_quality_mcp.src.water_quality_mcp...` 全路径；短导入可能加载到另一份代码。
+   本机存在指向 `%OTHER_PROJECT%\...` 的 editable 安装。新代码沿用 `backend/__init__.py` 的 sys.path 处理和 `water_quality_mcp.src.water_quality_mcp...` 全路径；短导入可能加载到另一份代码。
 
 3. **端口/代理/Vite 监听**  
    Vite 只监听 IPv6 `[::1]:5173`；生产 `serve_web.py` 监听 `127.0.0.1`。curl/urllib 默认走系统代理，访问本地服务可能 502，需 `--noproxy '*'`。用过的端口可能残留无法回收的监听套接字；`Get-NetTCPConnection` + `Get-Process` 核对，换端口通常比杀进程快。验证修复要看新行为，不要只看 HTTP 200。
